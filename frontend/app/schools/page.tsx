@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useOperatorRole } from '@/components/Shell';
 import { Crud } from '@/components/Crud';
-import { patch, post, str, Row } from '@/lib/api';
+import { api, patch, post, str, Row } from '@/lib/api';
 import records from '@/components/Records.module.css';
 import shell from '@/components/Shell.module.css';
 
@@ -56,6 +56,14 @@ function InvitationAction({ row }: { row: Row }) {
     setUrl('');
     setCopied(false);
     setOpen(true);
+    setLoading(true);
+    api<Row[]>(`/installation-invitations?school_id=${encodeURIComponent(str(row.id))}`).then(async invitations => {
+      const active = invitations.find(item => str(item.availability) === 'active');
+      if (active) {
+        const result = await api<{ install_url: string }>(`/installation-invitations/${encodeURIComponent(str(active.id))}/link`);
+        setUrl(str(result.install_url));
+      }
+    }).catch(err => setError((err as Error).message)).finally(() => setLoading(false));
   }
 
   return <>
