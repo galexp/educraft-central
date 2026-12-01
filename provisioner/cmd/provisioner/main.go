@@ -72,7 +72,7 @@ func runPlan(filename string, logger *log.Logger) {
 	if root == "" {
 		root = "./provisioner-work"
 	}
-	plan, err := provision.BuildPlan(job, root, nil)
+	plan, err := provision.BuildLocalPlan(job, root, nil)
 	if err != nil {
 		logger.Printf("plan invalid: %v", err)
 		os.Exit(2)

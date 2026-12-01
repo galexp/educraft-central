@@ -10,13 +10,17 @@ import (
 )
 
 type Worker struct {
-	Central        *central.Client
-	Executor       provision.Executor
-	Root           string
-	AllowedDomains []string
-	PollInterval   time.Duration
-	Logger         *log.Logger
-	Orchestrator   *Orchestrator
+	Central          *central.Client
+	Executor         provision.Executor
+	Root             string
+	AllowedDomains   []string
+	AllowedAppImages []string
+	AllowedWebImages []string
+	ProjectPrefix    string
+	RoutingNetwork   string
+	PollInterval     time.Duration
+	Logger           *log.Logger
+	Orchestrator     *Orchestrator
 }
 
 func (w Worker) Run(ctx context.Context) error {
@@ -41,7 +45,7 @@ func (w Worker) poll(ctx context.Context) error {
 	if err != nil || job == nil {
 		return err
 	}
-	plan, err := provision.BuildPlan(*job, w.Root, w.AllowedDomains)
+	plan, err := provision.BuildPlanWithOptions(*job, provision.PlanOptions{AllowedDomains: w.AllowedDomains, AllowedAppImages: w.AllowedAppImages, AllowedWebImages: w.AllowedWebImages, DeploymentRoot: w.Root, ProjectPrefix: w.ProjectPrefix, RoutingNetwork: w.RoutingNetwork})
 	if err != nil {
 		_ = w.Central.Fail(ctx, job, "VALIDATION_FAILED", err.Error())
 		return err

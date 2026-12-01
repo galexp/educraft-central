@@ -13,8 +13,12 @@ type Database interface {
 	PrepareDatabase(context.Context, string, string) (password string, err error)
 }
 type Docker interface {
-	ReconcileCompose(context.Context, string, []byte) error
-	Healthy(context.Context, string) error
+	ReconcileCompose(context.Context, DeploymentSpec, []byte) error
+	Healthy(context.Context, DeploymentSpec) error
+}
+type StrictDocker interface {
+	Docker
+	ValidateSpec(DeploymentSpec) error
 }
 type Proxy interface {
 	Validate(context.Context, []byte) error
@@ -23,6 +27,15 @@ type Proxy interface {
 }
 type Certificates interface {
 	Ensure(context.Context, string) error
+}
+
+// CertificatePaths is implemented by certificate adapters that can tell the
+// proxy exactly which files were provisioned. HTTPS activation is refused
+// unless this contract is available; this prevents a config with an implicit
+// or missing certificate from being published.
+type CertificatePaths interface {
+	Certificates
+	Paths(string) (certFile string, keyFile string, err error)
 }
 type Health interface {
 	Check(context.Context, string) error

@@ -1,14 +1,13 @@
 package jobs
 
 import (
-	"bytes"
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"text/template"
 	"time"
 
 	"github.com/techknights/educraft360-central/provisioner/internal/central"
@@ -78,6 +77,13 @@ func (o *Orchestrator) Execute(ctx context.Context, job *central.Job, plan provi
 	if o.Adapters.Filesystem == nil || o.Adapters.Database == nil || o.Adapters.Docker == nil || o.Adapters.Proxy == nil || o.Adapters.Certificates == nil || o.Adapters.Health == nil {
 		return fmt.Errorf("all infrastructure adapters must be configured")
 	}
+	strictDocker, ok := o.Adapters.Docker.(infra.StrictDocker)
+	if !ok {
+		return fmt.Errorf("docker adapter does not implement strict deployment validation")
+	}
+	if err := strictDocker.ValidateSpec(plan.Spec); err != nil {
+		return err
+	}
 	checkpoint := func(step, msg string) error {
 		select {
 		case <-lost:
@@ -127,22 +133,46 @@ func (o *Orchestrator) Execute(ctx context.Context, job *central.Job, plan provi
 	if err != nil {
 		return err
 	}
-	if err = o.Adapters.Filesystem.WriteAtomic(workCtx, filepath.Join(plan.Directory, "compose.yml"), compose, 0640); err != nil {
+	if err = o.Adapters.Filesystem.WriteAtomic(workCtx, plan.ComposePath, compose, 0640); err != nil {
 		return err
 	}
 	if err = checkpoint("configuration_generated", "compose configuration generated"); err != nil {
 		return err
 	}
-	if err = o.Adapters.Docker.ReconcileCompose(workCtx, plan.ProjectName, compose); err != nil {
+	if err = strictDocker.ReconcileCompose(workCtx, plan.Spec, compose); err != nil {
 		return err
 	}
-	if err = o.Adapters.Docker.Healthy(workCtx, plan.ProjectName); err != nil {
+	if err = strictDocker.Healthy(workCtx, plan.Spec); err != nil {
 		return err
 	}
 	if err = checkpoint("containers_started", "containers started"); err != nil {
 		return err
 	}
-	proxyConfig := []byte(fmt.Sprintf("server { listen 443 ssl; server_name %s; location / { proxy_pass http://%s-web:80; } location ~ \\.php$ { return 404; } }\n", plan.Domain, plan.ProjectName))
+	certs, ok := o.Adapters.Certificates.(infra.CertificatePaths)
+	if !ok {
+		return fmt.Errorf("certificate adapter must provide certificate paths before HTTPS activation")
+	}
+	if err = o.Adapters.Certificates.Ensure(workCtx, plan.Domain); err != nil {
+		return err
+	}
+	certFile, keyFile, err := certs.Paths(plan.Domain)
+	if err != nil {
+		return err
+	}
+	if !filepath.IsAbs(certFile) || !filepath.IsAbs(keyFile) || strings.Contains(certFile, "..") || strings.Contains(keyFile, "..") {
+		return fmt.Errorf("certificate adapter returned unsafe paths")
+	}
+	for _, path := range []string{certFile, keyFile} {
+		info, statErr := os.Lstat(path)
+		if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("certificate adapter returned unavailable certificate file")
+		}
+	}
+	u, parseErr := url.Parse(plan.Domain)
+	if parseErr != nil || u.Scheme != "https" || u.Hostname() == "" || u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("invalid deployment domain for nginx")
+	}
+	proxyConfig := []byte(fmt.Sprintf("server { listen 443 ssl; server_name %s; ssl_certificate %s; ssl_certificate_key %s; location / { proxy_pass http://%s:80; } location ~ \\.php$ { return 404; } }\n", u.Hostname(), certFile, keyFile, plan.WebAlias))
 	if err = o.Adapters.Proxy.Validate(workCtx, proxyConfig); err != nil {
 		return err
 	}
@@ -150,9 +180,6 @@ func (o *Orchestrator) Execute(ctx context.Context, job *central.Job, plan provi
 		return err
 	}
 	if err = checkpoint("routing_configured", "proxy configured"); err != nil {
-		return err
-	}
-	if err = o.Adapters.Certificates.Ensure(workCtx, plan.Domain); err != nil {
 		return err
 	}
 	if err = o.Adapters.Health.Check(workCtx, plan.Domain); err != nil {
@@ -164,13 +191,5 @@ func (o *Orchestrator) Execute(ctx context.Context, job *central.Job, plan provi
 	return o.Central.Complete(workCtx, job)
 }
 func renderCompose(plan provision.Plan) ([]byte, error) {
-	t, err := template.New("compose").Parse(provision.ComposeTemplate)
-	if err != nil {
-		return nil, err
-	}
-	var b bytes.Buffer
-	if err = t.Execute(&b, map[string]string{"AppImage": plan.AppImage, "WebImage": plan.WebImage, "ProjectName": plan.ProjectName}); err != nil {
-		return nil, err
-	}
-	return b.Bytes(), nil
+	return infra.RenderCompose(plan.Spec)
 }

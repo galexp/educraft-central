@@ -20,6 +20,8 @@ type Config struct {
 	DeploymentRoot       string
 	AllowedDomains       []string
 	NginxSchoolConfigDir string
+	ProjectPrefix        string
+	RoutingNetwork       string
 }
 
 func Load() (Config, error) {
@@ -34,6 +36,7 @@ func Load() (Config, error) {
 		DeploymentRoot:       os.Getenv("PROVISIONER_DEPLOYMENT_ROOT"),
 		AllowedDomains:       split(os.Getenv("PROVISIONER_ALLOWED_DOMAINS")),
 		NginxSchoolConfigDir: strings.TrimSpace(os.Getenv("PROVISIONER_NGINX_SCHOOL_CONFIG_DIR")),
+		ProjectPrefix:        strings.TrimSpace(os.Getenv("PROVISIONER_PROJECT_PREFIX")), RoutingNetwork: strings.TrimSpace(os.Getenv("PROVISIONER_ROUTING_NETWORK")),
 	}
 	if value := os.Getenv("PROVISIONER_POLL_INTERVAL"); value != "" {
 		if d, err := time.ParseDuration(value); err == nil {
