@@ -1,0 +1,33 @@
+name: Host Executor Linux Tests
+
+on:
+  push:
+    paths:
+      - 'host-executor/**'
+      - '.github/workflows/host-executor-linux-tests.yml'
+  pull_request:
+    paths:
+      - 'host-executor/**'
+      - '.github/workflows/host-executor-linux-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: host-executor
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: host-executor/go.mod
+          cache-dependency-path: host-executor/go.sum
+      - name: Run unit and Linux integration tests
+        run: go test ./...
+      - name: Run race tests
+        run: go test -race ./...
