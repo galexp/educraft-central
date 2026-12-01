@@ -10,28 +10,30 @@ import (
 )
 
 type Config struct {
-	CentralURL        string
-	ProvisionerID     string
-	ProvisionerSecret string
-	PollInterval      time.Duration
-	LeaseInterval     time.Duration
-	DryRun            bool
-	ApplyEnabled      bool
-	DeploymentRoot    string
-	AllowedDomains    []string
+	CentralURL           string
+	ProvisionerID        string
+	ProvisionerSecret    string
+	PollInterval         time.Duration
+	LeaseInterval        time.Duration
+	DryRun               bool
+	ApplyEnabled         bool
+	DeploymentRoot       string
+	AllowedDomains       []string
+	NginxSchoolConfigDir string
 }
 
 func Load() (Config, error) {
 	c := Config{
-		CentralURL:        strings.TrimRight(strings.TrimSpace(os.Getenv("CENTRAL_API_URL")), "/"),
-		ProvisionerID:     strings.TrimSpace(os.Getenv("PROVISIONER_ID")),
-		ProvisionerSecret: os.Getenv("PROVISIONER_SECRET"),
-		PollInterval:      10 * time.Second,
-		LeaseInterval:     60 * time.Second,
-		DryRun:            os.Getenv("PROVISIONER_DRY_RUN") != "false",
-		ApplyEnabled:      os.Getenv("PROVISIONER_APPLY_ENABLED") == "true",
-		DeploymentRoot:    os.Getenv("PROVISIONER_DEPLOYMENT_ROOT"),
-		AllowedDomains:    split(os.Getenv("PROVISIONER_ALLOWED_DOMAINS")),
+		CentralURL:           strings.TrimRight(strings.TrimSpace(os.Getenv("CENTRAL_API_URL")), "/"),
+		ProvisionerID:        strings.TrimSpace(os.Getenv("PROVISIONER_ID")),
+		ProvisionerSecret:    os.Getenv("PROVISIONER_SECRET"),
+		PollInterval:         10 * time.Second,
+		LeaseInterval:        60 * time.Second,
+		DryRun:               os.Getenv("PROVISIONER_DRY_RUN") != "false",
+		ApplyEnabled:         os.Getenv("PROVISIONER_APPLY_ENABLED") == "true",
+		DeploymentRoot:       os.Getenv("PROVISIONER_DEPLOYMENT_ROOT"),
+		AllowedDomains:       split(os.Getenv("PROVISIONER_ALLOWED_DOMAINS")),
+		NginxSchoolConfigDir: strings.TrimSpace(os.Getenv("PROVISIONER_NGINX_SCHOOL_CONFIG_DIR")),
 	}
 	if value := os.Getenv("PROVISIONER_POLL_INTERVAL"); value != "" {
 		if d, err := time.ParseDuration(value); err == nil {
@@ -70,6 +72,9 @@ func Load() (Config, error) {
 	}
 	if c.ApplyEnabled && len(c.AllowedDomains) == 0 {
 		return c, errors.New("PROVISIONER_ALLOWED_DOMAINS is required for apply mode")
+	}
+	if c.ApplyEnabled && c.NginxSchoolConfigDir == "" {
+		return c, errors.New("PROVISIONER_NGINX_SCHOOL_CONFIG_DIR is required for apply mode")
 	}
 	return c, nil
 }

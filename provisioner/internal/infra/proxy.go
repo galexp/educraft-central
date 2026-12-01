@@ -2,88 +2,159 @@ package infra
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
+
+	"github.com/techknights/educraft360-central/provisioner/internal/security"
 )
 
+// NginxProxy manages only files in the dedicated school include directory. It
+// never writes the shared default.conf or the loader include file.
 type NginxProxy struct {
-	ConfigPath      string
-	ValidateCommand string
-	ReloadCommand   string
-	Runner          CommandRunner
-	mu              sync.Mutex
+	SchoolConfigDir, ValidateCommand, ReloadCommand string
+	Runner                                          CommandRunner
+	mu                                              sync.Mutex
 }
 
 func (n *NginxProxy) Validate(ctx context.Context, config []byte) error {
-	if n == nil || n.ConfigPath == "" {
-		return fmt.Errorf("nginx config path is not configured")
+	if n == nil || n.SchoolConfigDir == "" {
+		return errors.New("nginx school config directory is not configured")
+	}
+	if !filepath.IsAbs(n.SchoolConfigDir) {
+		return errors.New("nginx school config directory must be absolute")
 	}
 	if len(config) == 0 {
-		return fmt.Errorf("empty nginx config")
+		return errors.New("empty nginx config")
 	}
 	return nil
 }
-func (n *NginxProxy) Activate(ctx context.Context, name string, config []byte) error {
+func (n *NginxProxy) target(slug string) (string, error) {
+	if err := security.Slug(slug); err != nil {
+		return "", err
+	}
+	if filepath.IsAbs(slug) || strings.ContainsAny(slug, `/\\`) || strings.Contains(slug, "..") {
+		return "", errors.New("invalid nginx school identifier")
+	}
+	root, err := filepath.Abs(n.SchoolConfigDir)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("nginx school config directory is unavailable or unsafe")
+	}
+	path := filepath.Join(root, slug+".conf")
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel != slug+".conf" {
+		return "", errors.New("nginx target escapes school config directory")
+	}
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("nginx target is a symlink")
+	}
+	return path, nil
+}
+func (n *NginxProxy) Activate(ctx context.Context, slug string, config []byte) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if err := n.Validate(ctx, config); err != nil {
 		return err
 	}
-	dir := filepath.Dir(n.ConfigPath)
-	tmp, err := os.CreateTemp(dir, ".nginx-")
+	target, err := n.target(slug)
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err = tmp.Write(config); err == nil {
-		err = tmp.Chmod(0640)
+	lockFile, err := os.OpenFile(filepath.Join(n.SchoolConfigDir, ".provisioner.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
 	}
-	if closeErr := tmp.Close(); err == nil {
+	defer lockFile.Close()
+	if err = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+	previous, previousErr := os.ReadFile(target)
+	hadPrevious := previousErr == nil
+	if previousErr != nil && !os.IsNotExist(previousErr) {
+		return previousErr
+	}
+	if hadPrevious {
+		if err = os.WriteFile(target+".previous", previous, 0640); err != nil {
+			return err
+		}
+	}
+	staged, err := os.CreateTemp(n.SchoolConfigDir, ".school-nginx-")
+	if err != nil {
+		return err
+	}
+	stagedName := staged.Name()
+	defer os.Remove(stagedName)
+	if err = staged.Chmod(0640); err == nil {
+		_, err = staged.Write(config)
+	}
+	if closeErr := staged.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		return err
 	}
-	backup := n.ConfigPath + ".previous"
-	if old, err := os.ReadFile(n.ConfigPath); err == nil {
-		if err = os.WriteFile(backup, old, 0640); err != nil {
-			return err
-		}
-	}
-	if err = os.Rename(tmpName, n.ConfigPath); err != nil {
+	if err = os.Rename(stagedName, target); err != nil {
 		return err
 	}
-	if n.Runner != nil && n.ValidateCommand != "" {
+	if err = n.validateAndReload(ctx); err != nil {
+		rollbackErr := n.restore(target, previous, hadPrevious)
+		if rollbackErr == nil {
+			rollbackErr = n.validateAndReload(ctx)
+		}
+		if rollbackErr != nil {
+			return fmt.Errorf("nginx activation failed: %w; rollback failed: %v", err, rollbackErr)
+		}
+		return fmt.Errorf("nginx activation failed: %w", err)
+	}
+	return nil
+}
+func (n *NginxProxy) validateAndReload(ctx context.Context) error {
+	if n.Runner == nil {
+		return errors.New("nginx command runner is not configured")
+	}
+	if n.ValidateCommand != "" {
 		if out, err := n.Runner.Run(ctx, n.ValidateCommand, "-t"); err != nil {
-			_ = n.restoreBackup()
-			return fmt.Errorf("nginx validation failed: %w: %s", err, string(out))
+			return fmt.Errorf("nginx syntax validation failed: %w: %s", err, string(out))
 		}
 	}
-	if n.Runner != nil && n.ReloadCommand != "" {
+	if n.ReloadCommand != "" {
 		if out, err := n.Runner.Run(ctx, n.ReloadCommand, "-s", "reload"); err != nil {
-			_ = n.restoreBackup()
 			return fmt.Errorf("nginx reload failed: %w: %s", err, string(out))
 		}
 	}
 	return nil
 }
-func (n *NginxProxy) restoreBackup() error {
-	data, err := os.ReadFile(n.ConfigPath + ".previous")
-	if err != nil {
+func (n *NginxProxy) restore(target string, previous []byte, hadPrevious bool) error {
+	if hadPrevious {
+		return os.WriteFile(target, previous, 0640)
+	}
+	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return os.WriteFile(n.ConfigPath, data, 0640)
+	return nil
 }
-func (n *NginxProxy) Rollback(ctx context.Context, name string) error {
+func (n *NginxProxy) Rollback(ctx context.Context, slug string) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	backup := n.ConfigPath + ".previous"
-	data, err := os.ReadFile(backup)
+	target, err := n.target(slug)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(n.ConfigPath, data, 0640)
+	backup, err := os.ReadFile(target + ".previous")
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(target, backup, 0640); err != nil {
+		return err
+	}
+	return n.validateAndReload(ctx)
 }

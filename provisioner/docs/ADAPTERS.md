@@ -16,7 +16,9 @@ The adapters are source-level implementations and remain disabled by default.
 
 ## Nginx, TLS and health
 
-`NginxProxy` serializes activation, writes a temporary file, retains a previous configuration, validates before accepting it, and restores the previous file on validation failure. It must be configured with the actual shared-Nginx bind-mounted path before use. `DisabledCertificates` intentionally refuses certificate issuance; `HTTPHealth` only performs HTTPS GET checks.
+`NginxProxy` writes only `<slug>.conf` under `PROVISIONER_NGINX_SCHOOL_CONFIG_DIR` (for example `/home/galexp/educraft360-shared/nginx-schools`). It never writes `default.conf` or `/etc/nginx/conf.d/educraft360-schools.conf`. It validates slugs, rejects traversal and symlink targets, stages files in the dedicated directory, uses both an in-process mutex and a cross-process lock file, validates/reloads Nginx, and restores the per-school previous file on failure. The directory must be the host-side bind-mounted directory corresponding to `/etc/nginx/school-conf.d`; do not use a single bind-mounted file. `DisabledCertificates` intentionally refuses certificate issuance; `HTTPHealth` only performs HTTPS GET checks.
+
+Manual recovery: stop the provisioner, inspect `<slug>.conf.previous`, restore it to `<slug>.conf` only after review, run the shared container's read-only syntax test, then reload Nginx using the operator-approved procedure. Never edit `default.conf` or the school loader as part of per-school recovery.
 
 ## Execution gate
 

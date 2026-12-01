@@ -146,7 +146,7 @@ func (o *Orchestrator) Execute(ctx context.Context, job *central.Job, plan provi
 	if err = o.Adapters.Proxy.Validate(workCtx, proxyConfig); err != nil {
 		return err
 	}
-	if err = o.Adapters.Proxy.Activate(workCtx, plan.Domain, proxyConfig); err != nil {
+	if err = o.Adapters.Proxy.Activate(workCtx, plan.DeploymentSlug, proxyConfig); err != nil {
 		return err
 	}
 	if err = checkpoint("routing_configured", "proxy configured"); err != nil {

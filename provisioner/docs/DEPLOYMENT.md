@@ -20,7 +20,7 @@ PROVISIONER_DRY_RUN=true
 PROVISIONER_APPLY_ENABLED=false
 ```
 
-Do not invent values for the shared network, Nginx path, MySQL container, Redis container, or certificate directory. Populate those only after read-only discovery.
+Do not invent values for the shared network, Nginx path, school configuration directory, MySQL container, Redis container, or certificate directory. Populate those only after read-only discovery. The Nginx school directory must be the host-side directory mounted to `/etc/nginx/school-conf.d`; never point the adapter at `default.conf` or the shared loader.
 
 ```sh
 docker compose --env-file .env up -d --build

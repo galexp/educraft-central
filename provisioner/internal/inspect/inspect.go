@@ -30,14 +30,15 @@ type Report struct {
 	Ready   bool     `json:"ready"`
 }
 type Options struct {
-	DeploymentRoot  string
-	SharedNetwork   string
-	NginxContainer  string
-	NginxConfigPath string
-	MySQLContainer  string
-	RedisContainer  string
-	CertDirectory   string
-	Runner          CommandRunner
+	DeploymentRoot       string
+	SharedNetwork        string
+	NginxContainer       string
+	NginxConfigPath      string
+	NginxSchoolConfigDir string
+	MySQLContainer       string
+	RedisContainer       string
+	CertDirectory        string
+	Runner               CommandRunner
 }
 
 func Run(ctx context.Context, mode string, o Options) Report {
@@ -95,6 +96,12 @@ func Run(ctx context.Context, mode string, o Options) Report {
 	} else {
 		add("nginx-config-path", false, "not configured")
 	}
+	if o.NginxSchoolConfigDir != "" {
+		_, err := os.Stat(o.NginxSchoolConfigDir)
+		add("nginx-school-config-dir", err == nil, o.NginxSchoolConfigDir)
+	} else {
+		add("nginx-school-config-dir", false, "not configured")
+	}
 	if o.CertDirectory != "" {
 		_, err := os.Stat(o.CertDirectory)
 		add("certificate-directory", err == nil, o.CertDirectory)
@@ -103,7 +110,7 @@ func Run(ctx context.Context, mode string, o Options) Report {
 	}
 	if mode == "doctor" {
 		for _, r := range report.Results {
-			if strings.HasPrefix(r.Name, "env.") || r.Name == "deployment-root" || r.Name == "shared-network" || r.Name == "docker-access" || strings.HasSuffix(r.Name, "-container") || r.Name == "nginx-config-path" || r.Name == "certificate-directory" {
+			if strings.HasPrefix(r.Name, "env.") || r.Name == "deployment-root" || r.Name == "shared-network" || r.Name == "docker-access" || strings.HasSuffix(r.Name, "-container") || r.Name == "nginx-config-path" || r.Name == "nginx-school-config-dir" || r.Name == "certificate-directory" {
 				if !r.OK {
 					report.Ready = false
 					return report
@@ -133,7 +140,7 @@ func redact(value string) string {
 	return value
 }
 func DefaultOptions() Options {
-	return Options{DeploymentRoot: os.Getenv("PROVISIONER_DEPLOYMENT_ROOT"), SharedNetwork: os.Getenv("PROVISIONER_SHARED_NETWORK"), NginxContainer: os.Getenv("PROVISIONER_NGINX_CONTAINER"), NginxConfigPath: os.Getenv("PROVISIONER_NGINX_CONFIG_PATH"), MySQLContainer: os.Getenv("PROVISIONER_MYSQL_CONTAINER"), RedisContainer: os.Getenv("PROVISIONER_REDIS_CONTAINER"), CertDirectory: os.Getenv("PROVISIONER_CERT_DIRECTORY")}
+	return Options{DeploymentRoot: os.Getenv("PROVISIONER_DEPLOYMENT_ROOT"), SharedNetwork: os.Getenv("PROVISIONER_SHARED_NETWORK"), NginxContainer: os.Getenv("PROVISIONER_NGINX_CONTAINER"), NginxConfigPath: os.Getenv("PROVISIONER_NGINX_CONFIG_PATH"), NginxSchoolConfigDir: os.Getenv("PROVISIONER_NGINX_SCHOOL_CONFIG_DIR"), MySQLContainer: os.Getenv("PROVISIONER_MYSQL_CONTAINER"), RedisContainer: os.Getenv("PROVISIONER_REDIS_CONTAINER"), CertDirectory: os.Getenv("PROVISIONER_CERT_DIRECTORY")}
 }
 func SafePath(root, path string) bool {
 	if root == "" || path == "" {
