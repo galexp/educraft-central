@@ -1,0 +1,32 @@
+# EduCraft360 Restricted Host Executor (Phase 1)
+
+This is a separate Go module providing a local Unix-domain-socket validation service. Phase 1 is deliberately dry-run only: it validates a typed deployment request and returns a plan. It does not execute Docker, Compose, SQL, Nginx, TLS or shell operations and has no Docker socket dependency.
+
+## API
+
+All requests must arrive over the configured Unix socket and pass peer-credential policy. `HOST_EXECUTOR_PEER_POLICY=all` is the default: if both UID and GID lists are configured, both must match; `any` is an explicit alternative. On macOS the available peer credential does not include a trustworthy client GID, so any GID-restricted policy fails closed. Endpoints:
+
+- `GET /v1/healthz` — authenticated read-only health response.
+- `POST /v1/deployments/validate` — validates a JSON `DeploymentRequest` and returns `{valid:true,dry_run:true,plan:{...}}`.
+
+The request must contain `request_id`, `idempotency_key`, `operation` (`validate_deployment` only), exact `educraft-school-<slug>` identity, immutable app/web image references, approved routing network, absolute paths beneath the configured deployment root, and bounded memory/CPU values. Unknown JSON fields, arbitrary commands, Compose YAML and Docker arguments are rejected. Reusing an idempotency key replays the original plan only for the same request identity. Per-project locks serialize validation.
+
+## Configuration
+
+Copy `.env.example` to a root-owned configuration location and replace every digest placeholder with a full 64-hex SHA-256 digest. Configuration is fail-closed: the socket, deployment root, audit path, peer policy, routing network, both image allowlists and resource limits are mandatory. The service identity should be a dedicated non-root account.
+
+## Build and local test
+
+```sh
+go test ./...
+go test -race ./...
+go build ./cmd/executor
+```
+
+The example systemd unit is disabled by default and contains hardening appropriate for the foundation service. It does not mount Docker or grant privileged access.
+
+## Security boundary and future work
+
+The executor independently validates project identity, digests, networks, resource limits, canonical paths, symlink-free parents and effective-UID ownership. Exact typed requests and fixed operation names prevent command injection. Audit records are append-only JSONL files with bounded identifiers; an audit write or sync failure fails the request closed. Socket startup refuses symlinks, regular files, unsafe directories and active listeners, and only removes a verified stale socket owned by the executor. Socket permissions are applied and verified as a fatal startup step.
+
+These checks do not create a privileged execution boundary. A future execution component must be separately isolated, use a narrowly scoped host helper or daemon, revalidate an immutable staged plan immediately before execution, and provide OS-level controls for Docker, filesystem and network access. Docker socket access, database creation, Nginx reloads, certificate issuance and live deployment remain intentionally unimplemented.

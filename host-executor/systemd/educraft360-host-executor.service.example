@@ -1,0 +1,24 @@
+[Unit]
+Description=EduCraft360 restricted host executor (Phase 1 dry-run)
+After=local-fs.target
+
+[Service]
+Type=simple
+User=educraft-executor
+Group=educraft-executor
+EnvironmentFile=/etc/educraft360/host-executor.env
+ExecStart=/usr/local/libexec/educraft360-host-executor
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/run/educraft360 /var/log/educraft360
+# No Docker socket, no privileged mode, and no host mutation are allowed in Phase 1.
+
+[Install]
+WantedBy=multi-user.target
