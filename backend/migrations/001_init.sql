@@ -93,6 +93,16 @@ CREATE TABLE IF NOT EXISTS audit_events (
  entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, details JSONB NOT NULL DEFAULT '{}'::jsonb,
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS provisioning_requests (
+ id UUID PRIMARY KEY, school_id UUID NOT NULL UNIQUE REFERENCES schools(id) ON DELETE CASCADE,
+ deployment_slug TEXT NOT NULL, deployment_target TEXT NOT NULL DEFAULT 'vps',
+ app_image TEXT NOT NULL DEFAULT '', web_image TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL DEFAULT 'pending_approval' CHECK(status IN ('not_provisioned','pending_approval','approved','queued','provisioning','awaiting_installation','active','failed','suspended')),
+ idempotency_key TEXT NOT NULL UNIQUE, correlation_id TEXT NOT NULL UNIQUE,
+ requested_by UUID REFERENCES operators(id), approved_by UUID REFERENCES operators(id),
+ failure_message TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_provisioning_requests_status ON provisioning_requests(status);
 CREATE TABLE IF NOT EXISTS installation_invitations (
  id UUID PRIMARY KEY, school_id UUID NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
  token_hash TEXT NOT NULL UNIQUE, token_ciphertext TEXT NOT NULL DEFAULT '',

@@ -1,0 +1,40 @@
+services:
+  provisioner:
+    build: .
+    image: ${PROVISIONER_IMAGE:-ghcr.io/galexp/educraft360-provisioner:dev}
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    environment:
+      CENTRAL_API_URL: ${CENTRAL_API_URL:?set CENTRAL_API_URL}
+      PROVISIONER_ID: ${PROVISIONER_ID:?set PROVISIONER_ID}
+      PROVISIONER_SECRET: ${PROVISIONER_SECRET:?set PROVISIONER_SECRET}
+      PROVISIONER_DRY_RUN: ${PROVISIONER_DRY_RUN:-true}
+      PROVISIONER_APPLY_ENABLED: ${PROVISIONER_APPLY_ENABLED:-false}
+      PROVISIONER_ALLOWED_APP_IMAGES: ${PROVISIONER_ALLOWED_APP_IMAGES:-}
+      PROVISIONER_ALLOWED_WEB_IMAGES: ${PROVISIONER_ALLOWED_WEB_IMAGES:-}
+      PROVISIONER_DEPLOYMENT_ROOT: ${PROVISIONER_DEPLOYMENT_ROOT:-/var/lib/provisioner/schools}
+      PROVISIONER_SHARED_NETWORK: ${PROVISIONER_SHARED_NETWORK:-}
+      PROVISIONER_NGINX_CONTAINER: ${PROVISIONER_NGINX_CONTAINER:-}
+      PROVISIONER_NGINX_CONFIG_PATH: ${PROVISIONER_NGINX_CONFIG_PATH:-}
+      PROVISIONER_MYSQL_CONTAINER: ${PROVISIONER_MYSQL_CONTAINER:-}
+      PROVISIONER_REDIS_CONTAINER: ${PROVISIONER_REDIS_CONTAINER:-}
+      PROVISIONER_CERT_DIRECTORY: ${PROVISIONER_CERT_DIRECTORY:-}
+    volumes:
+      - provisioner-state:/var/lib/provisioner
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "/app/provisioner", "inspect"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    # No ports, Docker socket, host PID, privileged mode, or production mounts.
+
+volumes:
+  provisioner-state:

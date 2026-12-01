@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -18,6 +19,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -27,12 +30,17 @@ import (
 )
 
 type Server struct {
-	db            *pgxpool.Pool
-	secure        bool
-	allowedOrigin string
-	invitationKey string
-	resendAPIKey  string
-	resendFrom    string
+	db                   *pgxpool.Pool
+	secure               bool
+	allowedOrigin        string
+	invitationKey        string
+	resendAPIKey         string
+	resendFrom           string
+	provisionerSecret    string
+	provisionerSecrets   map[string]string
+	provisionerClockSkew time.Duration
+	allowedAppImages     []string
+	allowedWebImages     []string
 }
 
 func (s *Server) sendEmail(to, subject, html string) error {
@@ -182,6 +190,53 @@ func body(r *http.Request, d any) error {
 	return dec.Decode(d)
 }
 func textOK(s string, max int) bool { return len(strings.TrimSpace(s)) > 0 && len(s) <= max }
+func validDeploymentSlug(v string) bool {
+	v = strings.TrimSpace(v)
+	if len(v) < 2 || len(v) > 48 || v[0] == '-' || v[len(v)-1] == '-' {
+		return false
+	}
+	for _, r := range v {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+func normalizeDomain(value string) (string, bool) {
+	v := strings.TrimSpace(value)
+	if v == "" {
+		return "", true
+	}
+	if !strings.Contains(v, "://") {
+		v = "https://" + v
+	}
+	p, err := url.Parse(v)
+	if err != nil || p.Host == "" || (p.Scheme != "http" && p.Scheme != "https") || p.User != nil || p.RawQuery != "" || p.Fragment != "" {
+		return "", false
+	}
+	return strings.ToLower(strings.TrimRight(p.Scheme+"://"+p.Host+strings.TrimRight(p.Path, "/"), "/")), true
+}
+func csvValues(value string) []string {
+	out := []string{}
+	for _, v := range strings.Split(value, ",") {
+		if strings.TrimSpace(v) != "" {
+			out = append(out, strings.TrimSpace(v))
+		}
+	}
+	return out
+}
+func approvedImageDigest(value string) bool {
+	parts := strings.Split(value, "@sha256:")
+	if len(parts) != 2 || parts[0] == "" || len(parts[1]) != 64 {
+		return false
+	}
+	for _, r := range parts[1] {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
 func generatedSchoolCode(name, uid string) string {
 	var slug strings.Builder
 	for _, r := range strings.ToUpper(name) {
@@ -204,6 +259,17 @@ func (s *Server) audit(ctx context.Context, o Operator, action, typ, entity stri
 	_, e := s.db.Exec(ctx, "INSERT INTO audit_events(id,actor_id,action,entity_type,entity_id) VALUES($1,$2,$3,$4,$5)", id(), o.ID, action, typ, entity)
 	if e != nil {
 		log.Printf("audit: %v", e)
+	}
+}
+func (s *Server) auditProvisioner(ctx context.Context, action, jobID, identity string, metadata map[string]string) {
+	details := map[string]any{"job_id": jobID, "provisioner_id": identity}
+	for key, value := range metadata {
+		details[key] = value
+	}
+	b, _ := json.Marshal(details)
+	_, err := s.db.Exec(ctx, `INSERT INTO audit_events(id,action,entity_type,entity_id,details) VALUES($1,$2,'provisioning_request',$3,$4::jsonb)`, id(), action, jobID, string(b))
+	if err != nil {
+		log.Printf("provisioner audit: %v", err)
 	}
 }
 func (s *Server) guard(next http.HandlerFunc, roles ...string) http.HandlerFunc {
@@ -292,6 +358,71 @@ func (s *Server) originAllowed(origin string) bool {
 		return false
 	}
 	return isLoopbackHost(configured.Hostname()) && isLoopbackHost(requested.Hostname())
+}
+
+func parseProvisionerSecrets(value, legacy string) map[string]string {
+	secrets := map[string]string{}
+	for _, item := range strings.Split(value, ",") {
+		parts := strings.SplitN(strings.TrimSpace(item), "=", 2)
+		if len(parts) == 2 && textOK(parts[0], 100) && parts[1] != "" {
+			secrets[parts[0]] = parts[1]
+		}
+	}
+	if len(secrets) == 0 && legacy != "" {
+		secrets["default"] = legacy
+	}
+	return secrets
+}
+
+func (s *Server) authenticateProvisioner(w http.ResponseWriter, r *http.Request) bool {
+	identity := strings.TrimSpace(r.Header.Get("X-Provisioner-Id"))
+	timestamp := strings.TrimSpace(r.Header.Get("X-Provisioner-Timestamp"))
+	nonce := strings.TrimSpace(r.Header.Get("X-Provisioner-Nonce"))
+	signature := strings.TrimSpace(r.Header.Get("X-Provisioner-Signature"))
+	secret := s.provisionerSecrets[identity]
+	if identity == "" || timestamp == "" || nonce == "" || signature == "" || secret == "" || len(nonce) > 160 {
+		fail(w, http.StatusUnauthorized, "provisioner authentication required")
+		return false
+	}
+	seconds, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil || time.Since(time.Unix(seconds, 0)) > s.provisionerClockSkew || time.Since(time.Unix(seconds, 0)) < -s.provisionerClockSkew {
+		fail(w, http.StatusUnauthorized, "provisioner request timestamp outside allowed window")
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		fail(w, http.StatusBadRequest, "request body unavailable")
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	expected := provisionerSignature(secret, r.Method, r.URL.EscapedPath(), r.URL.RawQuery, timestamp, nonce, body)
+	if !hmac.Equal([]byte(signature), []byte(expected)) {
+		fail(w, http.StatusUnauthorized, "invalid provisioner signature")
+		return false
+	}
+	tag, err := s.db.Exec(r.Context(), "INSERT INTO provisioner_nonces(provisioner_id,nonce) VALUES($1,$2) ON CONFLICT DO NOTHING", identity, nonce)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "provisioner replay protection unavailable")
+		return false
+	}
+	if tag.RowsAffected() != 1 {
+		fail(w, http.StatusUnauthorized, "replayed provisioner request")
+		return false
+	}
+	_, _ = s.db.Exec(r.Context(), "DELETE FROM provisioner_nonces WHERE seen_at < NOW() - INTERVAL '10 minutes'")
+	return true
+}
+
+func provisionerSignature(secret, method, path, query, timestamp, nonce string, body []byte) string {
+	bodyHash := sha256.Sum256(body)
+	canonical := strings.Join([]string{method, path, query, timestamp, nonce, hex.EncodeToString(bodyHash[:])}, "\n")
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(canonical))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func allowedProvisioningTransition(from, to string) bool {
+	return (from == "queued" && to == "provisioning") || (from == "provisioning" && (to == "awaiting_installation" || to == "failed" || to == "suspended"))
 }
 
 func isLoopbackHost(host string) bool {
@@ -393,7 +524,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) list(w http.ResponseWriter, r *http.Request, kind string) {
 	queries := map[string]string{
-		"schools":          `SELECT id::text AS id,name,code,contact_name,contact_email,contact_phone,address,website,domain,hosting,status,notes,created_at FROM schools ORDER BY created_at DESC, id`,
+		"schools":          `SELECT sc.id::text AS id,sc.name,sc.code,sc.contact_name,sc.contact_email,sc.contact_phone,sc.address,sc.website,sc.domain,sc.hosting,sc.status,sc.notes,sc.created_at,pr.id::text AS provisioning_id,COALESCE(pr.status,'not_provisioned') AS provisioning_status,COALESCE(pr.deployment_slug,'') AS deployment_slug,COALESCE(pr.deployment_target,'') AS deployment_target,COALESCE(pr.failure_message,'') AS provisioning_failure,COALESCE(pr.attempt_count,0) AS provisioning_attempts FROM schools sc LEFT JOIN provisioning_requests pr ON pr.school_id=sc.id ORDER BY sc.created_at DESC, sc.id`,
 		"plans":            `SELECT id::text AS id,name,description,amount_minor,currency,interval,active,created_at FROM plans ORDER BY created_at DESC LIMIT 200`,
 		"subscriptions":    `SELECT s.id::text AS id,s.school_id::text AS school_id,sc.name AS school_name,sc.contact_email,COALESCE(STRING_AGG(DISTINCT p.name, ', ' ORDER BY p.name),'') AS plan_name,COALESCE(ARRAY_AGG(DISTINCT sp.plan_id::text) FILTER (WHERE sp.plan_id IS NOT NULL),'{}') AS plan_ids,ta.id::text AS activation_id,ta.status AS activation_status,s.status,s.starts_on,s.ends_on,s.created_at FROM subscriptions s JOIN schools sc ON s.school_id=sc.id LEFT JOIN subscription_plans sp ON sp.subscription_id=s.id LEFT JOIN plans p ON p.id=sp.plan_id LEFT JOIN LATERAL (SELECT id,status FROM term_activations WHERE subscription_id=s.id ORDER BY created_at DESC LIMIT 1) ta ON true GROUP BY s.id,s.school_id,sc.name,sc.contact_email,ta.id,ta.status ORDER BY s.created_at DESC LIMIT 200`,
 		"invoices":         `SELECT i.id::text AS id,i.invoice_no,sc.name AS school_name,i.description,i.unit_count,i.unit_amount_minor,CASE WHEN i.unit_count > 0 AND i.unit_amount_minor > 0 THEN i.unit_count*i.unit_amount_minor ELSE i.amount_minor END AS amount_minor,i.currency,i.status,i.due_on,COALESCE((SELECT SUM(amount_minor) FROM payments WHERE invoice_id=i.id),0)::bigint AS paid_minor FROM invoices i JOIN schools sc ON i.school_id=sc.id ORDER BY i.created_at DESC LIMIT 200`,
@@ -643,7 +774,9 @@ func (s *Server) consumeInvitation(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "school credential could not be issued")
 		return
 	}
-	reply(w, 200, map[string]any{"consumed": true, "invitation_id": invitationID, "school_id": schoolID, "instance_id": x.InstanceID, "credential_id": credentialID, "api_token": apiToken, "api_token_expires_at": credentialExpiry})
+	_, _ = s.db.Exec(r.Context(), `UPDATE provisioning_requests SET status='active',completed_at=COALESCE(completed_at,NOW()),updated_at=NOW() WHERE school_id=$1 AND status='awaiting_installation'`, schoolID)
+	_, _ = s.db.Exec(r.Context(), `INSERT INTO audit_events(id,action,entity_type,entity_id,details) VALUES($1,'installation.completed','school',$2,jsonb_build_object('school_id',$2,'instance_id',$3,'invitation_id',$4))`, id(), schoolID, x.InstanceID, invitationID)
+	reply(w, 200, map[string]any{"consumed": true, "installation_completed": true, "invitation_id": invitationID, "school_id": schoolID, "instance_id": x.InstanceID, "credential_id": credentialID, "api_token": apiToken, "api_token_expires_at": credentialExpiry})
 }
 func (s *Server) revokeInvitation(w http.ResponseWriter, r *http.Request) {
 	invitationID := strings.TrimSpace(r.PathValue("id"))
@@ -665,16 +798,19 @@ func (s *Server) revokeInvitation(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) createSchool(w http.ResponseWriter, r *http.Request) {
 	var x struct {
-		Name         string `json:"name"`
-		Code         string `json:"code"`
-		ContactName  string `json:"contact_name"`
-		ContactEmail string `json:"contact_email"`
-		ContactPhone string `json:"contact_phone"`
-		Address      string `json:"address"`
-		Website      string `json:"website"`
-		Domain       string `json:"domain"`
-		Hosting      string `json:"hosting"`
-		Notes        string `json:"notes"`
+		Name                    string `json:"name"`
+		Code                    string `json:"code"`
+		ContactName             string `json:"contact_name"`
+		ContactEmail            string `json:"contact_email"`
+		ContactPhone            string `json:"contact_phone"`
+		Address                 string `json:"address"`
+		Website                 string `json:"website"`
+		Domain                  string `json:"domain"`
+		Hosting                 string `json:"hosting"`
+		Notes                   string `json:"notes"`
+		ProvisionInfrastructure bool   `json:"provision_infrastructure"`
+		DeploymentSlug          string `json:"deployment_slug"`
+		DeploymentTarget        string `json:"deployment_target"`
 	}
 	if body(r, &x) != nil || !textOK(x.Name, 180) || (x.Code != "" && len(strings.TrimSpace(x.Code)) > 40) {
 		fail(w, 400, "valid school name required")
@@ -687,6 +823,12 @@ func (s *Server) createSchool(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid hosting")
 		return
 	}
+	normalizedDomain, validDomain := normalizeDomain(x.Domain)
+	if !validDomain {
+		fail(w, 400, "invalid school domain")
+		return
+	}
+	x.Domain = normalizedDomain
 	uid := id()
 	if strings.TrimSpace(x.Code) == "" {
 		x.Code = generatedSchoolCode(x.Name, uid)
@@ -696,8 +838,310 @@ func (s *Server) createSchool(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "school code already exists or invalid data")
 		return
 	}
+	if x.ProvisionInfrastructure {
+		if len(s.allowedAppImages) == 0 || len(s.allowedWebImages) == 0 || !approvedImageDigest(s.allowedAppImages[0]) || !approvedImageDigest(s.allowedWebImages[0]) {
+			_, _ = s.db.Exec(r.Context(), "DELETE FROM schools WHERE id=$1", uid)
+			fail(w, 503, "provisioner image allowlist is not configured")
+			return
+		}
+		slug := strings.ToLower(strings.TrimSpace(x.DeploymentSlug))
+		if slug == "" {
+			slug = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(x.Code), " ", "-"))
+		}
+		if !validDeploymentSlug(slug) || (x.DeploymentTarget != "" && x.DeploymentTarget != "vps") {
+			_, _ = s.db.Exec(r.Context(), "DELETE FROM schools WHERE id=$1", uid)
+			fail(w, 400, "invalid deployment slug or target")
+			return
+		}
+		target := x.DeploymentTarget
+		if target == "" {
+			target = "vps"
+		}
+		var appImage, webImage string
+		if len(s.allowedAppImages) > 0 {
+			appImage = s.allowedAppImages[0]
+		}
+		if len(s.allowedWebImages) > 0 {
+			webImage = s.allowedWebImages[0]
+		}
+		_, e = s.db.Exec(r.Context(), `INSERT INTO provisioning_requests(id,school_id,deployment_slug,deployment_target,app_image,web_image,idempotency_key,correlation_id,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, id(), uid, slug, target, appImage, webImage, uid, "prov-"+uid, actor(r).ID)
+		if e != nil {
+			_, _ = s.db.Exec(r.Context(), "DELETE FROM schools WHERE id=$1", uid)
+			fail(w, 409, "deployment slug already exists or provisioning request is invalid")
+			return
+		}
+		s.audit(r.Context(), actor(r), "provisioning.request.created", "provisioning_request", uid)
+	}
 	s.audit(r.Context(), actor(r), "school.created", "school", uid)
-	reply(w, 201, map[string]string{"id": uid})
+	provisioningStatus := "not_provisioned"
+	if x.ProvisionInfrastructure {
+		provisioningStatus = "pending_approval"
+	}
+	reply(w, 201, map[string]string{"id": uid, "provisioning_status": provisioningStatus})
+}
+func (s *Server) listProvisioning(w http.ResponseWriter, r *http.Request) {
+	q := `SELECT pr.id::text AS id,pr.school_id::text AS school_id,sc.name AS school_name,sc.code AS school_code,sc.domain,pr.deployment_slug,pr.deployment_target,pr.status,pr.correlation_id,pr.failure_message,pr.created_at,pr.updated_at FROM provisioning_requests pr JOIN schools sc ON sc.id=pr.school_id`
+	args := []any{}
+	if schoolID := strings.TrimSpace(r.URL.Query().Get("school_id")); schoolID != "" {
+		q += " WHERE pr.school_id=$1"
+		args = append(args, schoolID)
+	}
+	q += " ORDER BY pr.created_at DESC LIMIT 200"
+	rows, err := s.db.Query(r.Context(), q, args...)
+	if err != nil {
+		fail(w, 500, "query failed")
+		return
+	}
+	defer rows.Close()
+	cols := rows.FieldDescriptions()
+	out := make([]map[string]any, 0)
+	for rows.Next() {
+		values, e := rows.Values()
+		if e != nil {
+			fail(w, 500, "query interrupted")
+			return
+		}
+		item := map[string]any{}
+		for i, c := range cols {
+			item[string(c.Name)] = values[i]
+		}
+		out = append(out, item)
+	}
+	reply(w, 200, out)
+}
+func (s *Server) approveProvisioning(w http.ResponseWriter, r *http.Request) {
+	requestID := strings.TrimSpace(r.PathValue("id"))
+	if requestID == "" {
+		fail(w, 400, "provisioning request id is required")
+		return
+	}
+	tag, err := s.db.Exec(r.Context(), `UPDATE provisioning_requests SET status='approved',approved_by=$1,updated_at=NOW() WHERE id=$2 AND status='pending_approval'`, actor(r).ID, requestID)
+	if err != nil {
+		fail(w, 500, "provisioning request could not be approved")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		fail(w, 409, "request is not awaiting approval")
+		return
+	}
+	s.audit(r.Context(), actor(r), "provisioning.approved", "provisioning_request", requestID)
+	reply(w, 200, map[string]any{"approved": true, "id": requestID, "status": "approved"})
+}
+func (s *Server) queueProvisioning(w http.ResponseWriter, r *http.Request) {
+	requestID := strings.TrimSpace(r.PathValue("id"))
+	if requestID == "" {
+		fail(w, 400, "provisioning request id is required")
+		return
+	}
+	tag, err := s.db.Exec(r.Context(), `UPDATE provisioning_requests SET status='queued',updated_at=NOW() WHERE id=$1 AND status IN ('approved','failed')`, requestID)
+	if err != nil {
+		fail(w, 500, "provisioning request could not be queued")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		fail(w, 409, "request must be approved or failed before queueing")
+		return
+	}
+	s.audit(r.Context(), actor(r), "provisioning.queued", "provisioning_request", requestID)
+	reply(w, 202, map[string]any{"queued": true, "id": requestID, "status": "queued"})
+}
+func (s *Server) retryProvisioning(w http.ResponseWriter, r *http.Request) { s.queueProvisioning(w, r) }
+
+const provisionerLease = 5 * time.Minute
+
+func (s *Server) provisionerIdentity(r *http.Request) string {
+	return strings.TrimSpace(r.Header.Get("X-Provisioner-Id"))
+}
+
+func (s *Server) claimProvisioning(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticateProvisioner(w, r) {
+		return
+	}
+	tx, err := s.db.Begin(r.Context())
+	if err != nil {
+		fail(w, 500, "provisioning unavailable")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	_, _ = tx.Exec(r.Context(), `UPDATE provisioning_requests SET status='queued',claimed_by=NULL,lease_token_hash=NULL,lease_expires_at=NULL WHERE status='provisioning' AND lease_expires_at < NOW()`)
+	var jobID, schoolID, name, code, domain, slug, target, appImage, webImage, correlationID, key string
+	var attempt int
+	err = tx.QueryRow(r.Context(), `SELECT pr.id::text,pr.school_id::text,sc.name,sc.code,sc.domain,pr.deployment_slug,pr.deployment_target,pr.app_image,pr.web_image,pr.correlation_id,pr.idempotency_key,pr.attempt_count FROM provisioning_requests pr JOIN schools sc ON sc.id=pr.school_id WHERE pr.status='queued' AND pr.approved_by IS NOT NULL ORDER BY pr.created_at,pr.id FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&jobID, &schoolID, &name, &code, &domain, &slug, &target, &appImage, &webImage, &correlationID, &key, &attempt)
+	if err != nil {
+		reply(w, 204, nil)
+		return
+	}
+	leaseToken := token()
+	expiry := time.Now().Add(provisionerLease)
+	_, err = tx.Exec(r.Context(), `UPDATE provisioning_requests SET status='provisioning',claimed_by=$1,lease_token_hash=$2,lease_expires_at=$3,attempt_count=attempt_count+1,last_heartbeat_at=NOW(),updated_at=NOW() WHERE id=$4 AND status='queued'`, s.provisionerIdentity(r), digest(leaseToken), expiry, jobID)
+	if err != nil || tx.Commit(r.Context()) != nil {
+		fail(w, 500, "provisioning job could not be claimed")
+		return
+	}
+	s.auditProvisioner(r.Context(), "provisioning.claimed", jobID, s.provisionerIdentity(r), map[string]string{"correlation_id": correlationID})
+	reply(w, 200, map[string]any{"job_id": jobID, "school_id": schoolID, "school_name": name, "school_code": code, "domain": domain, "deployment_slug": slug, "deployment_target": target, "app_image": appImage, "web_image": webImage, "correlation_id": correlationID, "idempotency_key": key, "attempt_count": attempt + 1, "lease_token": leaseToken, "lease_expires_at": expiry})
+}
+
+func (s *Server) verifyLease(w http.ResponseWriter, r *http.Request, leaseToken string, allowStatuses string) bool {
+	if !textOK(leaseToken, 200) {
+		fail(w, 400, "lease_token is required")
+		return false
+	}
+	var claimedBy, status string
+	var expiry time.Time
+	err := s.db.QueryRow(r.Context(), `SELECT claimed_by,status,lease_expires_at FROM provisioning_requests WHERE id=$1 AND lease_token_hash=$2`, r.PathValue("id"), digest(leaseToken)).Scan(&claimedBy, &status, &expiry)
+	if err != nil || claimedBy != s.provisionerIdentity(r) || expiry.Before(time.Now()) || !strings.Contains(","+allowStatuses+",", ","+status+",") {
+		fail(w, 409, "job lease is invalid or expired")
+		return false
+	}
+	return true
+}
+
+func (s *Server) heartbeatProvisioning(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticateProvisioner(w, r) {
+		return
+	}
+	var x struct {
+		LeaseToken string `json:"lease_token"`
+	}
+	if body(r, &x) != nil {
+		fail(w, 400, "invalid JSON")
+		return
+	}
+	if !s.verifyLease(w, r, x.LeaseToken, "provisioning") {
+		return
+	}
+	tag, err := s.db.Exec(r.Context(), `UPDATE provisioning_requests SET lease_expires_at=NOW()+INTERVAL '5 minutes',last_heartbeat_at=NOW(),updated_at=NOW() WHERE id=$1 AND lease_token_hash=$2 AND claimed_by=$3 AND lease_expires_at>NOW()`, r.PathValue("id"), digest(x.LeaseToken), s.provisionerIdentity(r))
+	if err != nil {
+		fail(w, 500, "lease renewal failed")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		fail(w, 409, "job lease is invalid or expired")
+		return
+	}
+	s.auditProvisioner(r.Context(), "provisioning.heartbeat", r.PathValue("id"), s.provisionerIdentity(r), nil)
+	reply(w, 200, map[string]any{"id": r.PathValue("id"), "lease_expires_at": time.Now().Add(provisionerLease)})
+}
+
+func (s *Server) completeProvisioning(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticateProvisioner(w, r) {
+		return
+	}
+	var x struct {
+		LeaseToken string `json:"lease_token"`
+	}
+	if body(r, &x) != nil {
+		fail(w, 400, "invalid JSON")
+		return
+	}
+	if !s.verifyLease(w, r, x.LeaseToken, "provisioning") {
+		return
+	}
+	tag, err := s.db.Exec(r.Context(), `UPDATE provisioning_requests SET status='awaiting_installation',completed_at=NOW(),lease_token_hash=NULL,lease_expires_at=NULL,updated_at=NOW() WHERE id=$1 AND claimed_by=$2 AND lease_token_hash=$3 AND status='provisioning' AND lease_expires_at>NOW()`, r.PathValue("id"), s.provisionerIdentity(r), digest(x.LeaseToken))
+	if err != nil {
+		fail(w, 500, "job completion failed")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		fail(w, 409, "job lease is invalid or expired")
+		return
+	}
+	s.auditProvisioner(r.Context(), "provisioning.completed", r.PathValue("id"), s.provisionerIdentity(r), nil)
+	reply(w, 200, map[string]any{"id": r.PathValue("id"), "status": "awaiting_installation"})
+}
+
+func (s *Server) failProvisioning(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticateProvisioner(w, r) {
+		return
+	}
+	var x struct {
+		LeaseToken string `json:"lease_token"`
+		ErrorCode  string `json:"error_code"`
+		Message    string `json:"message"`
+	}
+	if body(r, &x) != nil {
+		fail(w, 400, "invalid JSON")
+		return
+	}
+	if !s.verifyLease(w, r, x.LeaseToken, "provisioning") {
+		return
+	}
+	tag, err := s.db.Exec(r.Context(), `UPDATE provisioning_requests SET status='failed',last_error_code=$1,failure_message=$2,lease_token_hash=NULL,lease_expires_at=NULL,updated_at=NOW() WHERE id=$3 AND claimed_by=$4 AND lease_token_hash=$5 AND status='provisioning' AND lease_expires_at>NOW()`, strings.TrimSpace(x.ErrorCode), strings.TrimSpace(x.Message), r.PathValue("id"), s.provisionerIdentity(r), digest(x.LeaseToken))
+	if err != nil {
+		fail(w, 500, "job failure update failed")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		fail(w, 409, "job lease is invalid or expired")
+		return
+	}
+	s.auditProvisioner(r.Context(), "provisioning.failed", r.PathValue("id"), s.provisionerIdentity(r), map[string]string{"error_code": strings.TrimSpace(x.ErrorCode)})
+	reply(w, 200, map[string]any{"id": r.PathValue("id"), "status": "failed"})
+}
+
+func (s *Server) provisioningStep(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticateProvisioner(w, r) {
+		return
+	}
+	var x struct {
+		LeaseToken string `json:"lease_token"`
+		Step       string `json:"step"`
+		Status     string `json:"status"`
+		Message    string `json:"message"`
+	}
+	if body(r, &x) != nil {
+		fail(w, 400, "invalid JSON")
+		return
+	}
+	if !s.verifyLease(w, r, x.LeaseToken, "provisioning") {
+		return
+	}
+	validStep := map[string]bool{"validated": true, "database_prepared": true, "configuration_generated": true, "containers_started": true, "routing_configured": true, "health_verified": true, "awaiting_installation": true}
+	if !validStep[x.Step] || (x.Status != "started" && x.Status != "succeeded" && x.Status != "failed") {
+		fail(w, 400, "invalid provisioning step")
+		return
+	}
+	_, err := s.db.Exec(r.Context(), `INSERT INTO provisioning_steps(id,provisioning_id,step,status,message,completed_at) VALUES($1,$2,$3,$4,$5,CASE WHEN $4 IN ('succeeded','failed') THEN NOW() ELSE NULL END) ON CONFLICT(provisioning_id,step) DO UPDATE SET status=EXCLUDED.status,message=EXCLUDED.message,completed_at=EXCLUDED.completed_at`, id(), r.PathValue("id"), x.Step, x.Status, strings.TrimSpace(x.Message))
+	if err != nil {
+		fail(w, 500, "provisioning step could not be saved")
+		return
+	}
+	s.auditProvisioner(r.Context(), "provisioning.step", r.PathValue("id"), s.provisionerIdentity(r), map[string]string{"step": x.Step, "status": x.Status})
+	reply(w, 200, map[string]any{"id": r.PathValue("id"), "step": x.Step, "status": x.Status})
+}
+func (s *Server) provisioningStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.authenticateProvisioner(w, r) {
+		return
+	}
+	var x struct {
+		LeaseToken     string `json:"lease_token"`
+		Status         string `json:"status"`
+		FailureMessage string `json:"failure_message"`
+	}
+	if body(r, &x) != nil {
+		fail(w, 400, "invalid JSON")
+		return
+	}
+	if !s.verifyLease(w, r, x.LeaseToken, "provisioning") {
+		return
+	}
+	allowed := map[string]bool{"awaiting_installation": true, "failed": true, "suspended": true}
+	if !allowed[x.Status] {
+		fail(w, 400, "invalid provisioning status")
+		return
+	}
+	tag, err := s.db.Exec(r.Context(), `UPDATE provisioning_requests SET status=$1,failure_message=$2,lease_token_hash=NULL,lease_expires_at=NULL,updated_at=NOW() WHERE id=$3 AND claimed_by=$4 AND lease_token_hash=$5 AND status='provisioning' AND lease_expires_at>NOW()`, x.Status, strings.TrimSpace(x.FailureMessage), r.PathValue("id"), s.provisionerIdentity(r), digest(x.LeaseToken))
+	if err != nil {
+		fail(w, 500, "status update failed")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		fail(w, 404, "provisioning request not found or invalid state")
+		return
+	}
+	s.auditProvisioner(r.Context(), "provisioning.status", r.PathValue("id"), s.provisionerIdentity(r), map[string]string{"status": x.Status})
+	reply(w, 200, map[string]any{"id": r.PathValue("id"), "status": x.Status})
 }
 func (s *Server) schoolStatus(w http.ResponseWriter, r *http.Request) {
 	var x struct {
@@ -1613,16 +2057,23 @@ func (s *Server) createOperator(w http.ResponseWriter, r *http.Request) {
 	reply(w, 201, map[string]string{"id": uid})
 }
 func migrate(db *pgxpool.Pool) error {
-	b, e := os.ReadFile("migrations/001_init.sql")
+	files, e := filepath.Glob("migrations/*.sql")
 	if e != nil {
 		return e
 	}
-	for _, statement := range strings.Split(string(b), ";") {
-		if strings.TrimSpace(statement) == "" {
-			continue
+	sort.Strings(files)
+	for _, file := range files {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return err
 		}
-		if _, e = db.Exec(context.Background(), statement); e != nil {
-			return e
+		for _, statement := range strings.Split(string(b), ";") {
+			if strings.TrimSpace(statement) == "" {
+				continue
+			}
+			if _, err = db.Exec(context.Background(), statement); err != nil {
+				return fmt.Errorf("%s: %w", file, err)
+			}
 		}
 	}
 	return nil
@@ -1702,7 +2153,7 @@ func main() {
 		fmt.Println("completed")
 		return
 	}
-	s := &Server{db: db, secure: os.Getenv("COOKIE_SECURE") == "true", allowedOrigin: os.Getenv("APP_ORIGIN"), invitationKey: os.Getenv("INVITATION_SIGNING_KEY"), resendAPIKey: os.Getenv("RESEND_API_KEY"), resendFrom: os.Getenv("RESEND_FROM_EMAIL")}
+	s := &Server{db: db, secure: os.Getenv("COOKIE_SECURE") == "true", allowedOrigin: os.Getenv("APP_ORIGIN"), invitationKey: os.Getenv("INVITATION_SIGNING_KEY"), resendAPIKey: os.Getenv("RESEND_API_KEY"), resendFrom: os.Getenv("RESEND_FROM_EMAIL"), provisionerSecret: os.Getenv("PROVISIONER_SHARED_SECRET"), provisionerSecrets: parseProvisionerSecrets(os.Getenv("PROVISIONER_SECRETS"), os.Getenv("PROVISIONER_SHARED_SECRET")), provisionerClockSkew: 5 * time.Minute, allowedAppImages: csvValues(os.Getenv("PROVISIONER_ALLOWED_APP_IMAGES")), allowedWebImages: csvValues(os.Getenv("PROVISIONER_ALLOWED_WEB_IMAGES"))}
 	if s.allowedOrigin == "" {
 		s.allowedOrigin = "http://localhost:3000"
 	}
@@ -1745,6 +2196,21 @@ func main() {
 	mux.HandleFunc("POST /schools", s.origin(s.guard(s.createSchool, "owner", "admin")))
 	mux.HandleFunc("POST /installation-invitations", s.origin(s.guard(s.createInvitation, "owner", "admin")))
 	mux.HandleFunc("PATCH /schools/status", s.origin(s.guard(s.schoolStatus, "owner", "admin")))
+	mux.HandleFunc("GET /provisioning", s.guard(s.listProvisioning, "owner", "admin", "support"))
+	mux.HandleFunc("GET /provisioning/jobs", s.guard(s.listProvisioning, "owner", "admin", "support"))
+	mux.HandleFunc("POST /provisioning/{id}/approve", s.origin(s.guard(s.approveProvisioning, "owner", "admin")))
+	mux.HandleFunc("POST /provisioning/{id}/queue", s.origin(s.guard(s.queueProvisioning, "owner", "admin")))
+	mux.HandleFunc("POST /provisioning/{id}/retry", s.origin(s.guard(s.retryProvisioning, "owner", "admin")))
+	mux.HandleFunc("POST /provisioning/{id}/status", s.origin(s.provisioningStatus))
+	mux.HandleFunc("POST /provisioning/jobs/{id}/approve", s.origin(s.guard(s.approveProvisioning, "owner", "admin")))
+	mux.HandleFunc("POST /provisioning/jobs/{id}/queue", s.origin(s.guard(s.queueProvisioning, "owner", "admin")))
+	mux.HandleFunc("POST /provisioning/jobs/{id}/retry", s.origin(s.guard(s.retryProvisioning, "owner", "admin")))
+	mux.HandleFunc("POST /provisioning/jobs/{id}/status", s.origin(s.provisioningStatus))
+	mux.HandleFunc("POST /provisioner/jobs/claim", s.origin(s.claimProvisioning))
+	mux.HandleFunc("POST /provisioner/jobs/{id}/heartbeat", s.origin(s.heartbeatProvisioning))
+	mux.HandleFunc("POST /provisioner/jobs/{id}/complete", s.origin(s.completeProvisioning))
+	mux.HandleFunc("POST /provisioner/jobs/{id}/fail", s.origin(s.failProvisioning))
+	mux.HandleFunc("POST /provisioner/jobs/{id}/steps", s.origin(s.provisioningStep))
 	mux.HandleFunc("POST /plans", s.origin(s.guard(s.createPlan, "owner", "admin", "finance")))
 	mux.HandleFunc("DELETE /plans/{id}", s.origin(s.guard(s.deletePlan, "owner", "admin", "finance")))
 	mux.HandleFunc("PATCH /plans", s.origin(s.guard(s.updatePlanAmount, "owner", "admin", "finance")))

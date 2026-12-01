@@ -177,6 +177,101 @@ POST /installation-invitations/consume
 
 Consumption is one-time.
 
+## 6. Automated school provisioning (CMS boundary)
+
+School registration and infrastructure provisioning are separate lifecycles. A school may be created without provisioning. If `provision_infrastructure` is `true` on `POST /schools`, Central creates a `pending_approval` request; it never executes Docker, shell, filesystem, database, or Nginx operations itself.
+
+Create fields:
+
+```json
+{"name":"Bright Future Academy","domain":"https://brightfuture.educraft360.com","provision_infrastructure":true,"deployment_slug":"brightfuture","deployment_target":"vps"}
+```
+
+The slug is lowercase, 2–48 characters, and may contain only `a-z`, `0-9`, and `-`. The only currently accepted target is `vps`. School records expose `provisioning_status` separately from the school business `status`.
+
+```http
+GET  /provisioning?school_id=school-uuid
+POST /provisioning/{id}/approve
+POST /provisioning/{id}/queue
+POST /provisioning/{id}/retry
+
+POST /provisioner/jobs/claim
+POST /provisioner/jobs/{id}/heartbeat
+POST /provisioner/jobs/{id}/steps
+POST /provisioner/jobs/{id}/complete
+POST /provisioner/jobs/{id}/fail
+```
+
+The `/provisioner` routes are service-to-service routes. They require these headers:
+
+```text
+X-Provisioner-Id: provisioner-primary
+X-Provisioner-Timestamp: 1796030400
+X-Provisioner-Nonce: unique-request-value
+X-Provisioner-Signature: base64url-hmac-sha256
+```
+
+The signature is HMAC-SHA256 over the following newline-delimited canonical value:
+
+```text
+HTTP_METHOD
+ESCAPED_PATH
+RAW_QUERY
+TIMESTAMP
+NONCE
+SHA256_HEX_OF_REQUEST_BODY
+```
+
+The timestamp must be within five minutes of Central time. The `(provisioner_id, nonce)` pair is stored and cannot be reused. Secrets are configured as `PROVISIONER_SECRETS=identity=secret,other=secret`; the legacy `PROVISIONER_SHARED_SECRET` is accepted only as the `default` identity for compatibility. Use TLS and rotate secrets by overlapping identities.
+
+Claiming returns one queued job and atomically changes it to `provisioning`. A five-minute lease token is returned and must be supplied in subsequent requests. Expired provisioning leases are returned to `queued` during a later claim. A stale worker cannot renew, complete, fail, or write steps because the lease token hash and provisioner identity must match.
+
+Claim success (`200`):
+
+```json
+{"job_id":"job-uuid","school_id":"school-uuid","school_name":"Bright Future Academy","school_code":"BRIGHT-FUTURE-123456","domain":"https://brightfuture.educraft360.com","deployment_slug":"brightfuture","deployment_target":"vps","app_image":"ghcr.io/example/app@sha256:...","web_image":"ghcr.io/example/web@sha256:...","correlation_id":"prov-school-uuid","idempotency_key":"school-uuid","attempt_count":1,"lease_token":"returned-once","lease_expires_at":"2026-12-01T12:05:00Z"}
+```
+
+Heartbeat body:
+
+```json
+{"lease_token":"returned-once"}
+```
+
+Step body:
+
+```json
+{"lease_token":"returned-once","step":"database_prepared","status":"succeeded","message":""}
+```
+
+Allowed steps are `validated`, `database_prepared`, `configuration_generated`, `containers_started`, `routing_configured`, `health_verified`, and `awaiting_installation`. Step status is `started`, `succeeded`, or `failed`.
+
+Complete body:
+
+```json
+{"lease_token":"returned-once"}
+```
+
+Completion changes `provisioning` to `awaiting_installation`; it never marks the school active. A successful installation invitation consumption changes an awaiting request to infrastructure `active`.
+
+Fail body:
+
+```json
+{"lease_token":"returned-once","error_code":"DATABASE_SETUP_FAILED","message":"restricted database user could not be created"}
+```
+
+Only Central owners/admins may approve, queue, or retry. The state sequence is `pending_approval → approved → queued → provisioning → awaiting_installation → active`; failures become `failed` and may be retried. The CMS does not execute Docker, shell, filesystem, database, Nginx, or TLS operations.
+
+Required Central configuration for provisioner integration:
+
+```text
+PROVISIONER_SECRETS=provisioner-primary=long-random-secret
+PROVISIONER_ALLOWED_APP_IMAGES=ghcr.io/example/app@sha256:...
+PROVISIONER_ALLOWED_WEB_IMAGES=ghcr.io/example/web@sha256:...
+```
+
+`PROVISIONER_SHARED_SECRET` remains accepted as the `default` identity for compatibility, but new provisioners should use named secrets and HMAC signatures. Secrets, lease tokens, database credentials, and application keys must never be logged.
+
 ### Exact invitation verification responses
 
 `POST /installation-invitations/verify` success (`200`):
