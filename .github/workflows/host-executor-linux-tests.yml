@@ -1,6 +1,7 @@
 name: Host Executor Linux Tests
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - 'host-executor/**'
