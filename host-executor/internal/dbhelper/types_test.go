@@ -2,6 +2,7 @@ package dbhelper
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -78,5 +79,21 @@ func TestOwnershipMarkerIsFixedLengthAndOperationBound(t *testing.T) {
 	}
 	if ownershipMarker(a) == ownershipMarker(b) {
 		t.Fatal("ownership marker is not operation-bound")
+	}
+}
+
+func TestCreateUserStatementUsesMySQL8LiteralOnlyForGeneratedPassword(t *testing.T) {
+	statement, err := createUserStatement("ec_alpha", "safe_password-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(statement, "?") {
+		t.Fatalf("unsupported placeholder remains: %s", statement)
+	}
+	if !strings.Contains(statement, "CREATE USER `ec_alpha`@'%' IDENTIFIED BY 'safe_password-01'") {
+		t.Fatalf("unexpected statement: %s", statement)
+	}
+	if _, err = createUserStatement("ec_alpha", "bad' OR '1'='1"); err == nil {
+		t.Fatal("unsafe password literal accepted")
 	}
 }

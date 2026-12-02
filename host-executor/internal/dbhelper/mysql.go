@@ -31,6 +31,29 @@ func randomPassword() (string, error) {
 }
 func quoteIdentifier(v string) string { return "`" + strings.ReplaceAll(v, "`", "``") + "`" }
 
+// MySQL does not accept parameter markers in CREATE USER's IDENTIFIED BY
+// clause. This literal is used only for the helper-generated password, never
+// for caller input. Keep the accepted alphabet deliberately narrow.
+func quoteGeneratedPassword(password string) (string, error) {
+	if password == "" {
+		return "", fmt.Errorf("empty generated password")
+	}
+	for _, r := range password {
+		if !((r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return "", fmt.Errorf("generated password contains unsafe characters")
+		}
+	}
+	return "'" + password + "'", nil
+}
+
+func createUserStatement(user, password string) (string, error) {
+	literal, err := quoteGeneratedPassword(password)
+	if err != nil {
+		return "", err
+	}
+	return "CREATE USER " + quoteIdentifier(user) + "@'%' IDENTIFIED BY " + literal, nil
+}
+
 // provision performs only the fixed school-scoped sequence. It deliberately
 // does not drop anything: partial failures remain recoverable and require an
 // explicit retry or operator decision.
@@ -105,7 +128,11 @@ func provision(ctx context.Context, db *sql.DB, r Request, rec *Record, handoff 
 		return e
 	}
 	if count == 0 {
-		if _, e = db.ExecContext(ctx, "CREATE USER "+quoteIdentifier(user)+"@'%' IDENTIFIED BY ?", password); e != nil {
+		statement, se := createUserStatement(user, password)
+		if se != nil {
+			return se
+		}
+		if _, e = db.ExecContext(ctx, statement); e != nil {
 			return e
 		}
 		if rec != nil {
