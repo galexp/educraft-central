@@ -33,12 +33,20 @@ type DeploymentRequest struct {
 }
 
 type DeploymentPlan struct {
-	RequestID, IdempotencyKey, ProjectName, PrivateNetwork, WebAlias string
-	DeploymentDir, ComposePath                                       string
-	AppImage, WebImage, RoutingNetwork                               string
-	MemoryMB, CPUs                                                   int
-	DryRun                                                           bool
-	ValidatedAt                                                      time.Time
+	RequestID      string    `json:"request_id"`
+	IdempotencyKey string    `json:"idempotency_key"`
+	ProjectName    string    `json:"project_name"`
+	PrivateNetwork string    `json:"private_network"`
+	WebAlias       string    `json:"web_alias"`
+	DeploymentDir  string    `json:"deployment_dir"`
+	ComposePath    string    `json:"compose_path"`
+	AppImage       string    `json:"app_image"`
+	WebImage       string    `json:"web_image"`
+	RoutingNetwork string    `json:"routing_network"`
+	MemoryMB       int       `json:"memory_mb"`
+	CPUs           int       `json:"cpus"`
+	DryRun         bool      `json:"dry_run"`
+	ValidatedAt    time.Time `json:"validated_at"`
 }
 
 type Executor struct {

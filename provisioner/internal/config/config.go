@@ -10,18 +10,21 @@ import (
 )
 
 type Config struct {
-	CentralURL           string
-	ProvisionerID        string
-	ProvisionerSecret    string
-	PollInterval         time.Duration
-	LeaseInterval        time.Duration
-	DryRun               bool
-	ApplyEnabled         bool
-	DeploymentRoot       string
-	AllowedDomains       []string
-	NginxSchoolConfigDir string
-	ProjectPrefix        string
-	RoutingNetwork       string
+	CentralURL             string
+	ProvisionerID          string
+	ProvisionerSecret      string
+	PollInterval           time.Duration
+	LeaseInterval          time.Duration
+	DryRun                 bool
+	ApplyEnabled           bool
+	DeploymentRoot         string
+	AllowedDomains         []string
+	NginxSchoolConfigDir   string
+	ProjectPrefix          string
+	RoutingNetwork         string
+	HostExecutorSocketPath string
+	HostExecutorMemoryMB   int
+	HostExecutorCPUs       int
 }
 
 func Load() (Config, error) {
@@ -37,6 +40,8 @@ func Load() (Config, error) {
 		AllowedDomains:       split(os.Getenv("PROVISIONER_ALLOWED_DOMAINS")),
 		NginxSchoolConfigDir: strings.TrimSpace(os.Getenv("PROVISIONER_NGINX_SCHOOL_CONFIG_DIR")),
 		ProjectPrefix:        strings.TrimSpace(os.Getenv("PROVISIONER_PROJECT_PREFIX")), RoutingNetwork: strings.TrimSpace(os.Getenv("PROVISIONER_ROUTING_NETWORK")),
+		HostExecutorSocketPath: strings.TrimSpace(os.Getenv("PROVISIONER_HOST_EXECUTOR_SOCKET")),
+		HostExecutorMemoryMB:   512, HostExecutorCPUs: 1,
 	}
 	if value := os.Getenv("PROVISIONER_POLL_INTERVAL"); value != "" {
 		if d, err := time.ParseDuration(value); err == nil {
@@ -47,6 +52,20 @@ func Load() (Config, error) {
 		if d, err := time.ParseDuration(value); err == nil {
 			c.LeaseInterval = d
 		}
+	}
+	if value := os.Getenv("PROVISIONER_HOST_EXECUTOR_MEMORY_MB"); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n <= 0 {
+			return c, errors.New("PROVISIONER_HOST_EXECUTOR_MEMORY_MB is invalid")
+		}
+		c.HostExecutorMemoryMB = n
+	}
+	if value := os.Getenv("PROVISIONER_HOST_EXECUTOR_CPUS"); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n <= 0 {
+			return c, errors.New("PROVISIONER_HOST_EXECUTOR_CPUS is invalid")
+		}
+		c.HostExecutorCPUs = n
 	}
 	if value := os.Getenv("PROVISIONER_DRY_RUN"); value != "" {
 		parsed, err := strconv.ParseBool(value)

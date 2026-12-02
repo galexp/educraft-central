@@ -29,3 +29,9 @@ Manual recovery: stop the provisioner, inspect `<slug>.conf.previous`, restore i
 `PROVISIONER_DRY_RUN` defaults to `true`. `PROVISIONER_APPLY_ENABLED` defaults to `false`; apply mode requires it to be explicitly `true`, a non-dry-run configuration, an absolute deployment root, allowed domains, Central credentials, and reviewed host adapters. The current command still refuses to start apply mode until the complete adapter composition is wired.
 
 No adapter test connects to production. Tests use temporary directories, validation helpers, command-runner seams, or HTTP mocks.
+
+## Host Executor Phase 2A
+
+`HostExecutorClient` is a dry-run validation adapter. It uses an explicitly configured Unix socket (`PROVISIONER_HOST_EXECUTOR_SOCKET`) with a Unix-socket HTTP dialer, bounded dial/request timeouts, strict JSON decoding and request/idempotency identifiers. It locally validates the immutable `DeploymentSpec` first, then sends only the fixed `validate_deployment` schema; it never sends shell commands, Compose YAML or arbitrary paths. A missing or unavailable socket is an error. The adapter is not wired into the live worker or apply entry point, so dry-run mode cannot claim or execute Central jobs through it.
+
+The future socket must be owned by the non-root host-executor service and mode-restricted (normally `0660`) with the Provisioner client identity explicitly authorized by the executor's UID/GID policy. A containerized Provisioner would need a narrowly scoped bind mount of only that socket plus matching group identity; Docker socket mounts, privileged mode and host filesystem mounts remain prohibited. Production integration is intentionally not configured.
