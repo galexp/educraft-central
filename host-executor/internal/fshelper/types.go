@@ -43,9 +43,16 @@ type Response struct {
 	Error         string `json:"error,omitempty"`
 }
 
+// PlanHash is the SHA-256 of the canonical JSON request with the signature
+// and embedded plan_hash fields cleared. Both the signer and verifier use
+// this exact representation, including across JSON transport.
 func PlanHash(r Request) string {
 	c := r
 	c.Signature = ""
+	// The hash authenticates the request fields, not itself. Excluding the
+	// embedded hash makes the canonical value stable before and after signing
+	// and across JSON transport.
+	c.PlanHash = ""
 	b, _ := json.Marshal(c)
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])

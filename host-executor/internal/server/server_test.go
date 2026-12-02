@@ -69,7 +69,7 @@ func TestRejectsTrailingUnknownAndOversizedJSON(t *testing.T) {
 }
 
 func TestSocketLifecycleRejectsHijackAndUnsafeTargets(t *testing.T) {
-	dir, err := os.MkdirTemp("/private/tmp", "he-")
+	dir, err := os.MkdirTemp("", "he-")
 	if err != nil {
 		t.Fatal(err)
 	}

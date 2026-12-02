@@ -317,3 +317,5 @@ This helper is intentionally not wired to the Host Executor or Provisioner, and 
 ### Stage 2 signing-key trust model
 
 The helper's `FS_HELPER_SIGNING_KEY` is a helper-bound secret, injected out of band by its service manager. It must not be copied to Central CMS, Provisioner, Host Executor, CI variables or source control. If the Host Executor is configured with the same key, compromise of that process would let an attacker sign any otherwise schema-valid prepare, managed-file or bounded rollback request. That is an explicit residual trust risk, not an authorization guarantee. Before any privileged deployment, use a distinct signer or an OS-mediated signing service whose policy binds the operation, school, immutable plan hash and deployment approval; rotate key IDs with overlap and revoke the old key. The helper continues to enforce the fixed operation/file/project allowlists independently and never accepts commands, Compose text or arbitrary paths.
+
+The canonical plan hash is SHA-256 over the canonical JSON request with both `signature` and `plan_hash` cleared. This prevents self-referential hashes and remains stable across signing and JSON transport.
