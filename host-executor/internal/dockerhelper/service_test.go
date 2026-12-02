@@ -162,6 +162,25 @@ func TestUnauthorizedPeerAndCorruptStateFailClosed(t *testing.T) {
 	}
 }
 
+func TestPeerPolicyRejectsInvalidAndRootConfiguration(t *testing.T) {
+	s, _ := serviceFixture(t)
+	invalid := s.Config
+	invalid.PeerPolicy = "invalid"
+	if err := invalid.Validate(); err == nil {
+		t.Fatal("invalid peer policy accepted")
+	}
+	root := s.Config
+	root.AllowedUIDs = map[uint32]bool{0: true}
+	if err := root.Validate(); err == nil {
+		t.Fatal("root UID policy accepted")
+	}
+	root = s.Config
+	root.AllowedGIDs = map[uint32]bool{0: true}
+	if err := root.Validate(); err == nil {
+		t.Fatal("root GID policy accepted")
+	}
+}
+
 func TestSchoolLockRejectsSymlinkedLockDirectoryAndFile(t *testing.T) {
 	s, _ := serviceFixture(t)
 	locks := filepath.Join(filepath.Dir(s.Config.StatePath), ".locks")

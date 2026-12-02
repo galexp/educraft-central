@@ -22,7 +22,7 @@ func TestLinuxReadOnlyHelperUnixSocketIntegration(t *testing.T) {
 	}
 	pol := fixturePolicy()
 	pol.DeploymentRoot = root
-	c := ServiceConfig{SocketPath: filepath.Join(root, "docker-helper.sock"), StatePath: filepath.Join(root, "state.json"), AuditPath: filepath.Join(root, "audit.jsonl"), ServiceUser: "docker-helper-test", AllowedUIDs: map[uint32]bool{uint32(os.Getuid()): true}, Policy: pol, MaxConcurrent: 2, MaxPerMinute: 20}
+	c := ServiceConfig{SocketPath: filepath.Join(root, "docker-helper.sock"), StatePath: filepath.Join(root, "state.json"), AuditPath: filepath.Join(root, "audit.jsonl"), ServiceUser: "docker-helper-test", AllowedUIDs: map[uint32]bool{uint32(os.Getuid()): true}, AllowedGIDs: map[uint32]bool{uint32(os.Getgid()): true}, PeerPolicy: "all", Policy: pol, MaxConcurrent: 2, MaxPerMinute: 20}
 	s, err := NewService(c)
 	if err != nil {
 		t.Fatal(err)
