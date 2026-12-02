@@ -27,6 +27,8 @@ The example systemd unit is disabled by default and contains hardening appropria
 
 The filesystem helper is a separate dry-run-safe binary (`cmd/fs-helper`). It accepts only signed `prepare_school_directory`, `write_managed_file` and bounded `rollback_school_directory` envelopes, runs as a dedicated unprivileged identity, uses a private Unix socket, and performs Linux `openat`/`mkdirat` operations with `O_NOFOLLOW`. It is not connected to Provisioner job claiming and has no Docker, database, Nginx or TLS access. See `fs-helper.env.example` and `systemd/educraft360-fs-helper.service.example`; point the root only at a disposable test directory.
 
+The Stage 3 database helper is a separate binary (`cmd/db-helper`) and package (`internal/dbhelper`). It accepts only signed `provision_school_database` requests, derives identifiers from a validated slug, uses an allowlisted school-schema grant, never drops databases/users, and does not return generated passwords. `DB_HELPER_APPLY_ENABLED=false` is required by default; integration tests use a disposable MySQL 8 service and an injected test-only handoff sink. See `db-helper.env.example` and `systemd/educraft360-db-helper.service.example`.
+
 ## Stage 1 durable dry-run control plane
 
 Stage 1 persists operation records under `HOST_EXECUTOR_STATE_PATH` (or a state file adjacent to the audit log), uses atomic replacement plus `flock`, keeps per-school lock files, hashes the canonical typed request, rejects conflicting idempotency reuse, and marks incomplete `received` records as recovered on restart. Admission is bounded by `HOST_EXECUTOR_MAX_REQUESTS_PER_MINUTE` and `HOST_EXECUTOR_MAX_CONCURRENT_OPERATIONS`.

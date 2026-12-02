@@ -18,6 +18,19 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root-test-only
+          MYSQL_DATABASE: mysql
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot-test-only"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
     defaults:
       run:
         working-directory: host-executor
@@ -39,6 +52,20 @@ jobs:
         run: go test ./internal/fshelper -count=1
       - name: Run restricted filesystem helper Linux race tests
         run: go test -race ./internal/fshelper -count=1
+      - name: Configure disposable restricted MySQL account
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mysql-client
+          mysql --protocol=tcp -h 127.0.0.1 -uroot -proot-test-only -e "CREATE USER IF NOT EXISTS 'db-provisioner-test'@'%' IDENTIFIED BY 'db-provisioner-test-only'; GRANT CREATE, CREATE USER, SELECT, INSERT, UPDATE, DELETE, ALTER, INDEX, DROP, REFERENCES, CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, TRIGGER, EVENT ON *.* TO 'db-provisioner-test'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES;"
+          grants="$(mysql --protocol=tcp -N -B -h 127.0.0.1 -uroot -proot-test-only -e "SHOW GRANTS FOR 'db-provisioner-test'@'%'")"
+          printf '%s\n' "$grants"
+          printf '%s\n' "$grants" | grep -q 'CREATE USER'
+          printf '%s\n' "$grants" | grep -q 'WITH GRANT OPTION'
+      - name: Run disposable MySQL 8 integration test
+        working-directory: host-executor
+        env:
+          DB_HELPER_TEST_DSN: db-provisioner-test:db-provisioner-test-only@tcp(127.0.0.1:3306)/mysql?parseTime=true
+        run: go test -tags integration ./internal/dbhelper -run TestMySQL8DisposableProvisioning -count=1 -v
       - name: Set up Go for Provisioner
         uses: actions/setup-go@v5
         with:
