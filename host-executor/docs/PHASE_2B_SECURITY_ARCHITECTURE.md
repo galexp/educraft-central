@@ -307,3 +307,13 @@ Apply mode is prohibited until all are evidenced in a disposable environment and
 10. `PROVISIONER_DRY_RUN=false` and `PROVISIONER_APPLY_ENABLED=true` are changed only by explicit change approval after the preceding evidence is signed off.
 
 Until then, the existing Great Blessings, EduCraft360 Demo and Central CMS deployments remain outside the provisioning mutation boundary.
+
+## Stage 2 implementation status
+
+The standalone filesystem helper now exists as `cmd/fs-helper` and `internal/fshelper`. Its only accepted operations are signed `prepare_school_directory`, `write_managed_file` and bounded `rollback_school_directory`; it independently checks the key ID, HMAC domain, expiry, nonce, idempotency key, operation, canonical plan hash and `educraft-school-<slug>` identity. On Linux it opens the configured root and school directories with descriptor-relative `openat`/`mkdirat`, `O_NOFOLLOW` and fixed subdirectory/file allowlists. Managed files are written to exclusive temporary files, fsynced, atomically renamed and followed by descriptor synchronization. State uses a separate flock-protected durable record file, per-school locks, bounded admission and audit events omit content and signing keys.
+
+This helper is intentionally not wired to the Host Executor or Provisioner, and its root must be a disposable operator-owned test root. Rollback only removes an empty tree created by this helper and marked with its private ownership marker; it never recursively deletes existing school data. Socket and state paths are permission/ownership checked. Filesystem checks still depend on the host kernel and a trusted service identity; a future privileged deployment must add an OS-level restricted helper boundary and revalidate the immutable plan immediately before use.
+
+### Stage 2 signing-key trust model
+
+The helper's `FS_HELPER_SIGNING_KEY` is a helper-bound secret, injected out of band by its service manager. It must not be copied to Central CMS, Provisioner, Host Executor, CI variables or source control. If the Host Executor is configured with the same key, compromise of that process would let an attacker sign any otherwise schema-valid prepare, managed-file or bounded rollback request. That is an explicit residual trust risk, not an authorization guarantee. Before any privileged deployment, use a distinct signer or an OS-mediated signing service whose policy binds the operation, school, immutable plan hash and deployment approval; rotate key IDs with overlap and revoke the old key. The helper continues to enforce the fixed operation/file/project allowlists independently and never accepts commands, Compose text or arbitrary paths.

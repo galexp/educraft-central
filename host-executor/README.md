@@ -25,6 +25,8 @@ go build ./cmd/executor
 
 The example systemd unit is disabled by default and contains hardening appropriate for the foundation service. It does not mount Docker or grant privileged access.
 
+The filesystem helper is a separate dry-run-safe binary (`cmd/fs-helper`). It accepts only signed `prepare_school_directory`, `write_managed_file` and bounded `rollback_school_directory` envelopes, runs as a dedicated unprivileged identity, uses a private Unix socket, and performs Linux `openat`/`mkdirat` operations with `O_NOFOLLOW`. It is not connected to Provisioner job claiming and has no Docker, database, Nginx or TLS access. See `fs-helper.env.example` and `systemd/educraft360-fs-helper.service.example`; point the root only at a disposable test directory.
+
 ## Stage 1 durable dry-run control plane
 
 Stage 1 persists operation records under `HOST_EXECUTOR_STATE_PATH` (or a state file adjacent to the audit log), uses atomic replacement plus `flock`, keeps per-school lock files, hashes the canonical typed request, rejects conflicting idempotency reuse, and marks incomplete `received` records as recovered on restart. Admission is bounded by `HOST_EXECUTOR_MAX_REQUESTS_PER_MINUTE` and `HOST_EXECUTOR_MAX_CONCURRENT_OPERATIONS`.

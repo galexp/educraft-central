@@ -69,7 +69,11 @@ func TestRejectsTrailingUnknownAndOversizedJSON(t *testing.T) {
 }
 
 func TestSocketLifecycleRejectsHijackAndUnsafeTargets(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("/private/tmp", "he-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	regular := filepath.Join(dir, "executor.sock")
 	if err := os.WriteFile(regular, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
@@ -84,7 +88,7 @@ func TestSocketLifecycleRejectsHijackAndUnsafeTargets(t *testing.T) {
 	if err := prepareSocketPath(link); err == nil {
 		t.Fatal("symlink accepted")
 	}
-	active := "/tmp/he-active.sock"
+	active := filepath.Join(dir, "active.sock")
 	_ = os.Remove(active)
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: active, Net: "unix"})
 	if err != nil {
@@ -95,7 +99,7 @@ func TestSocketLifecycleRejectsHijackAndUnsafeTargets(t *testing.T) {
 	if err := prepareSocketPath(active); err == nil {
 		t.Fatal("active listener replaced")
 	}
-	stale := "/tmp/he-stale.sock"
+	stale := filepath.Join(dir, "stale.sock")
 	_ = os.Remove(stale)
 	st, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
 	if err != nil {

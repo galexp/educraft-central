@@ -1,0 +1,24 @@
+[Unit]
+Description=EduCraft360 restricted filesystem helper (dry-run foundation)
+After=network.target
+
+[Service]
+Type=simple
+User=educraft-fs
+Group=educraft-fs
+EnvironmentFile=/etc/educraft360/fs-helper.env
+ExecStart=/usr/local/libexec/educraft360-fs-helper
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ReadWritePaths=/var/lib/educraft360-fs-helper /run/educraft360
+UMask=0077
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
