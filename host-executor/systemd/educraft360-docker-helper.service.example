@@ -1,0 +1,25 @@
+[Unit]
+Description=EduCraft360 read-only Docker policy helper
+After=local-fs.target
+
+[Service]
+Type=simple
+User=educraft360-docker-helper
+Group=educraft360-docker-helper
+EnvironmentFile=/etc/educraft360/docker-helper.env
+ExecStart=/usr/local/libexec/educraft360-docker-helper
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=true
+DevicePolicy=closed
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/run/educraft360 /var/lib/educraft360/docker-helper /var/log/educraft360
+
+[Install]
+WantedBy=multi-user.target

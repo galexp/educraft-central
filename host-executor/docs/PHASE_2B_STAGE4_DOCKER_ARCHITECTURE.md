@@ -1,10 +1,16 @@
 # EduCraft360 Phase 2B Stage 4 — Restricted Docker Helper
 
-Status: conditionally approved for Stage 4A policy/model work only. This document does not authorize Docker-socket access, container creation on the production VPS, Provisioner apply mode, or changes to the live Nginx/MySQL/Redis stack.
+Status: Stage 4A policy/model and Stage 4B authenticated read-only helper implemented. This document does not authorize Docker-socket access, container creation on the production VPS, Provisioner apply mode, or changes to the live Nginx/MySQL/Redis stack.
 
 ## 1. Current implementation baseline
 
-The repository now contains only the Stage 4A Docker policy package; it has no Docker client or runtime helper. The Host Executor (`host-executor/internal/executor`) validates typed deployment requests and signed `validate_deployment` envelopes, persists durable operation state, and returns dry-run plans. Its configuration requires immutable app/web image allowlists, an approved routing network, resource ceilings, canonical paths and a non-root peer policy.
+The repository contains the Stage 4A Docker policy package and the Stage 4B
+read-only Unix-socket helper; it still has no Docker client or daemon access.
+The Host Executor (`host-executor/internal/executor`) validates typed deployment
+requests and signed `validate_deployment` envelopes, persists durable operation
+state, and returns dry-run plans. Its configuration requires immutable app/web
+image allowlists, an approved routing network, resource ceilings, canonical
+paths and a non-root peer policy.
 
 The Provisioner builds `infra.DeploymentSpec` values in `provisioner/internal/provision/plan.go`, validates them in `provisioner/internal/infra/spec.go`, and renders the trusted Compose template through `provisioner/internal/infra/docker.go`. The existing `ComposeDocker` adapter invokes Docker Compose and is not a privileged security boundary: it must not receive a production Docker socket or be enabled for Stage 4 until replaced or placed behind this helper.
 
@@ -429,6 +435,43 @@ Production apply remains blocked by explicit unresolved questions:
 5. The filesystem/DB credential handoff protocols are interfaces and designs, not completed Docker secret delivery.
 6. The Docker helper's root-equivalent impact requires explicit operator acceptance and an independently isolated daemon/broker; a private socket alone is insufficient.
 7. Image provenance/signature verification, backup/retention policy and gateway failure recovery require separate sign-off.
-8. The existing Provisioner Compose template still models the legacy web-to-routing-bridge topology. It must not be used with this Stage 4A policy until Stage 4B maps it to the dedicated private network plus host-level gateway; this package does not silently translate or execute that legacy layout.
+8. The existing Provisioner Compose template still models the legacy web-to-routing-bridge topology. It must not be used with this policy until a future runtime stage maps it to the dedicated private network plus host-level gateway; the Stage 4A/4B packages do not silently translate or execute that legacy layout.
 
 No Stage 4 implementation should claim that school containers can reach existing MySQL, Redis or Nginx until these paths are tested in a disposable topology that mirrors the production daemon separation.
+
+## 16. Stage 4B read-only helper boundary
+
+Stage 4B adds `cmd/docker-helper` and the `dockerhelper.Service` Unix-socket
+service. It exposes only `GET /v1/healthz` and `POST /v1/docker/validate`.
+The health response reports helper health and explicitly reports that no
+Docker daemon is connected. The validation endpoint authenticates peer
+credentials, strictly decodes a `DockerOperationEnvelope`, verifies the
+Stage 4A policy and HMAC domain, records a durable validation state and audit
+event, and returns only a plan hash and stable deployment identity. It never
+opens a Docker socket, contacts a daemon, executes Compose or changes any
+resource.
+
+Replay and idempotency records are stored atomically under a locked state
+file. A matching school/operation/idempotency key and plan hash is an
+idempotent retry; a conflicting plan or reused nonce is rejected. Recovery
+marks interrupted validation records as `recovered`, never as successful.
+The Stage 4B service has an independent signing key configuration and does not
+reuse filesystem-helper or database-helper keys. Its systemd example grants
+no Docker-group membership or host command access.
+
+On Linux, Stage 4B state, lock and audit paths use descriptor-relative
+component traversal with `openat`, `O_NOFOLLOW`, `O_CLOEXEC` and
+`O_DIRECTORY`. Open descriptors are checked with `fstat` for regular-file or
+directory type, executor ownership, restrictive permissions and a single hard
+link. State replacement uses an `openat`-created private staging file,
+descriptor `fsync`, `renameat` within the verified parent descriptor and parent
+directory synchronization. Locks and audit appends remain bound to their
+opened descriptors. The Linux test suite exercises symlink, parent replacement,
+hard-link, audit substitution and staging-file attacks.
+
+Non-Linux builds retain the existing checked portable implementation for local
+development only; they are not a substitute for the Linux production service.
+The remaining Linux limitation is the unavoidable race between an initial
+policy/configuration inspection and service startup; runtime state operations
+are anchored to descriptors and fail closed when descriptors no longer match
+the required type, owner, mode or link count.
