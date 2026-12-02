@@ -33,13 +33,19 @@ func New(c config.Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{Config: c, Executor: &executor.Executor{Config: c}, audit: a}, nil
+	ex := &executor.Executor{Config: c}
+	if err := ex.Recover(); err != nil {
+		_ = a.file.Close()
+		return nil, fmt.Errorf("recover operation state: %w", err)
+	}
+	return &Server{Config: c, Executor: ex, audit: a}, nil
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/healthz", s.health)
 	mux.HandleFunc("/v1/deployments/validate", s.validate)
+	mux.HandleFunc("/v1/operations/validate", s.validateEnvelope)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := r.Header.Get("X-Request-ID")
 		if !boundedIdentifier(requestID) {
@@ -59,6 +65,38 @@ func (s *Server) Handler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+func (s *Server) validateEnvelope(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		writeError(w, http.StatusMethodNotAllowed, "", "method not allowed")
+		return
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	var env executor.OperationEnvelope
+	if err := dec.Decode(&env); err != nil {
+		writeError(w, http.StatusBadRequest, "", "invalid operation envelope")
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "", "trailing JSON")
+		return
+	}
+	plan, err := s.Executor.ValidateEnvelope(env)
+	if err != nil {
+		if auditErr := s.audit.write(env.Request.RequestID, "rejected", r.URL.Path, err.Error()); auditErr != nil {
+			writeError(w, http.StatusServiceUnavailable, env.Request.RequestID, "audit logging unavailable")
+			return
+		}
+		writeError(w, http.StatusBadRequest, env.Request.RequestID, err.Error())
+		return
+	}
+	if err := s.audit.write(env.Request.RequestID, "validated", r.URL.Path, env.Request.ProjectName); err != nil {
+		writeError(w, http.StatusServiceUnavailable, env.Request.RequestID, "audit logging unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"request_id": env.Request.RequestID, "valid": true, "dry_run": true, "plan": plan})
 }
 
 func boundedIdentifier(value string) bool {

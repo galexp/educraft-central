@@ -9,18 +9,23 @@ import (
 )
 
 type Config struct {
-	SocketPath     string
-	DeploymentRoot string
-	RoutingNetwork string
-	AllowedUIDs    map[uint32]bool
-	AllowedGIDs    map[uint32]bool
-	AppImages      map[string]bool
-	WebImages      map[string]bool
-	MaxMemoryMB    int
-	MaxCPUs        int
-	AuditLogPath   string
-	ServiceUser    string
-	PeerPolicy     string
+	SocketPath              string
+	DeploymentRoot          string
+	RoutingNetwork          string
+	AllowedUIDs             map[uint32]bool
+	AllowedGIDs             map[uint32]bool
+	AppImages               map[string]bool
+	WebImages               map[string]bool
+	MaxMemoryMB             int
+	MaxCPUs                 int
+	AuditLogPath            string
+	ServiceUser             string
+	PeerPolicy              string
+	StatePath               string
+	OperationSigningKey     string
+	OperationSigningKeyID   string
+	MaxRequestsPerMinute    int
+	MaxConcurrentOperations int
 }
 
 func Load() (Config, error) {
@@ -35,8 +40,9 @@ func Load() (Config, error) {
 		AuditLogPath:   strings.TrimSpace(os.Getenv("HOST_EXECUTOR_AUDIT_LOG")),
 		ServiceUser:    strings.TrimSpace(os.Getenv("HOST_EXECUTOR_SERVICE_USER")),
 		PeerPolicy:     strings.TrimSpace(os.Getenv("HOST_EXECUTOR_PEER_POLICY")),
-		MaxMemoryMB:    2048,
-		MaxCPUs:        4,
+		StatePath:      strings.TrimSpace(os.Getenv("HOST_EXECUTOR_STATE_PATH")), OperationSigningKey: os.Getenv("HOST_EXECUTOR_OPERATION_SIGNING_KEY"), OperationSigningKeyID: strings.TrimSpace(os.Getenv("HOST_EXECUTOR_OPERATION_SIGNING_KEY_ID")), MaxRequestsPerMinute: 60, MaxConcurrentOperations: 4,
+		MaxMemoryMB: 2048,
+		MaxCPUs:     4,
 	}
 	if c.PeerPolicy == "" {
 		c.PeerPolicy = "all"
@@ -61,6 +67,20 @@ func Load() (Config, error) {
 			return c, fmt.Errorf("invalid max cpus")
 		}
 		c.MaxCPUs = n
+	}
+	if v := os.Getenv("HOST_EXECUTOR_MAX_REQUESTS_PER_MINUTE"); v != "" {
+		n, e := strconv.Atoi(v)
+		if e != nil || n <= 0 {
+			return c, fmt.Errorf("invalid request rate")
+		}
+		c.MaxRequestsPerMinute = n
+	}
+	if v := os.Getenv("HOST_EXECUTOR_MAX_CONCURRENT_OPERATIONS"); v != "" {
+		n, e := strconv.Atoi(v)
+		if e != nil || n <= 0 {
+			return c, fmt.Errorf("invalid concurrency limit")
+		}
+		c.MaxConcurrentOperations = n
 	}
 	return c, c.Validate()
 }
@@ -105,6 +125,9 @@ func (c Config) Validate() error {
 	}
 	if c.PeerPolicy != "" && c.PeerPolicy != "all" && c.PeerPolicy != "any" {
 		return fmt.Errorf("peer policy must be all or any")
+	}
+	if c.OperationSigningKeyID == "" {
+		c.OperationSigningKeyID = "active"
 	}
 	return nil
 }

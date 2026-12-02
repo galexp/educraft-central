@@ -25,6 +25,12 @@ go build ./cmd/executor
 
 The example systemd unit is disabled by default and contains hardening appropriate for the foundation service. It does not mount Docker or grant privileged access.
 
+## Stage 1 durable dry-run control plane
+
+Stage 1 persists operation records under `HOST_EXECUTOR_STATE_PATH` (or a state file adjacent to the audit log), uses atomic replacement plus `flock`, keeps per-school lock files, hashes the canonical typed request, rejects conflicting idempotency reuse, and marks incomplete `received` records as recovered on restart. Admission is bounded by `HOST_EXECUTOR_MAX_REQUESTS_PER_MINUTE` and `HOST_EXECUTOR_MAX_CONCURRENT_OPERATIONS`.
+
+`POST /v1/operations/validate` accepts a versioned HMAC-SHA256 operation envelope with a nonce, expiry, authorized operation, canonical plan hash and typed request. The signing key is owned only by the Host Executor trust boundary and must be injected through a root-readable secret mechanism; it is not a Central CMS or school credential. The legacy unsigned validation route remains compatibility-only and must be disabled before privileged helpers are introduced.
+
 ## Security boundary and future work
 
 The executor independently validates project identity, digests, networks, resource limits, canonical paths, symlink-free parents and effective-UID ownership. Exact typed requests and fixed operation names prevent command injection. Audit records are append-only JSONL files with bounded identifiers; an audit write or sync failure fails the request closed. Socket startup refuses symlinks, regular files, unsafe directories and active listeners, and only removes a verified stale socket owned by the executor. Socket permissions are applied and verified as a fatal startup step.

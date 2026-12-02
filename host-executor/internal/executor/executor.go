@@ -50,40 +50,94 @@ type DeploymentPlan struct {
 }
 
 type Executor struct {
-	Config config.Config
-	locks  sync.Map
-	idem   sync.Map
+	Config      config.Config
+	store       *operationStore
+	storeOnce   sync.Once
+	admissionMu sync.Mutex
+	active      int
+	rate        map[uint32][]time.Time
 }
-type cachedResult struct{ plan DeploymentPlan }
 
 func (e *Executor) Validate(req DeploymentRequest) (DeploymentPlan, error) {
+	return e.validate(req, "")
+}
+func (e *Executor) validate(req DeploymentRequest, nonce string) (DeploymentPlan, error) {
 	if err := e.Config.Validate(); err != nil {
 		return DeploymentPlan{}, fmt.Errorf("executor security configuration invalid: %w", err)
 	}
 	if err := validateRequest(req, e.Config); err != nil {
 		return DeploymentPlan{}, err
 	}
-	if prior, ok := e.idem.Load(req.IdempotencyKey); ok {
-		p := prior.(cachedResult).plan
-		if p.RequestID != req.RequestID || p.ProjectName != req.ProjectName {
-			return DeploymentPlan{}, fmt.Errorf("idempotency key was reused for a different request")
-		}
-		return p, nil
+	release, err := e.admit(req.ProjectName)
+	if err != nil {
+		return DeploymentPlan{}, err
 	}
-	mutex := e.lockFor(req.ProjectName)
-	mutex.Lock()
-	defer mutex.Unlock()
-	if prior, ok := e.idem.Load(req.IdempotencyKey); ok {
-		return prior.(cachedResult).plan, nil
+	defer release()
+	hash, err := canonicalPlanHash(req)
+	if err != nil {
+		return DeploymentPlan{}, err
+	}
+	store := e.ensureStore()
+	record, err := store.Begin(req, hash, nonce)
+	if err != nil {
+		return DeploymentPlan{}, err
+	}
+	if record.State == StateRecovered {
+		_ = store.Update(req.IdempotencyKey, StateReceived, "retry after restart recovery")
+	}
+	if record.Plan.RequestID != "" && nonce == "" {
+		return record.Plan, nil
 	}
 	p := DeploymentPlan{RequestID: req.RequestID, IdempotencyKey: req.IdempotencyKey, ProjectName: req.ProjectName, PrivateNetwork: req.ProjectName + "_private", WebAlias: req.ProjectName + "-web", DeploymentDir: req.DeploymentDir, ComposePath: req.ComposePath, AppImage: req.AppImage, WebImage: req.WebImage, RoutingNetwork: req.RoutingNetwork, MemoryMB: req.MemoryMB, CPUs: req.CPUs, DryRun: true, ValidatedAt: time.Now().UTC()}
-	e.idem.Store(req.IdempotencyKey, cachedResult{plan: p})
+	if err := store.UpdatePlan(req.IdempotencyKey, p); err != nil {
+		return DeploymentPlan{}, err
+	}
+	if err := store.Update(req.IdempotencyKey, StateValidated, ""); err != nil {
+		return DeploymentPlan{}, err
+	}
 	return p, nil
 }
 
-func (e *Executor) lockFor(project string) *sync.Mutex {
-	v, _ := e.locks.LoadOrStore(project, &sync.Mutex{})
-	return v.(*sync.Mutex)
+func (e *Executor) ensureStore() *operationStore {
+	e.storeOnce.Do(func() { e.store = newStore(e.Config.StatePath, e.Config.AuditLogPath); _ = e.store.Recover() })
+	return e.store
+}
+func (e *Executor) Recover() error { return e.ensureStore().Recover() }
+func (e *Executor) admit(school string) (func(), error) {
+	e.admissionMu.Lock()
+	defer e.admissionMu.Unlock()
+	max := e.Config.MaxConcurrentOperations
+	if max <= 0 {
+		max = 4
+	}
+	if e.active >= max {
+		return nil, fmt.Errorf("operation admission limit reached")
+	}
+	if e.rate == nil {
+		e.rate = map[uint32][]time.Time{}
+	}
+	now := time.Now()
+	uid := uint32(os.Getuid())
+	recent := e.rate[uid]
+	cut := now.Add(-time.Minute)
+	j := 0
+	for _, t := range recent {
+		if t.After(cut) {
+			recent[j] = t
+			j++
+		}
+	}
+	recent = recent[:j]
+	limit := e.Config.MaxRequestsPerMinute
+	if limit <= 0 {
+		limit = 60
+	}
+	if len(recent) >= limit {
+		return nil, fmt.Errorf("request rate limit exceeded")
+	}
+	e.rate[uid] = append(recent, now)
+	e.active++
+	return func() { e.admissionMu.Lock(); e.active--; e.admissionMu.Unlock() }, nil
 }
 
 func validateRequest(r DeploymentRequest, c config.Config) error {
