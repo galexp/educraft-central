@@ -12,7 +12,11 @@ import (
 
 const maxJSONBytes = 128 << 10
 
-var approvedOperations = map[string]bool{OperationValidate: true, OperationPrepare: true, OperationStart: true, OperationHealth: true, OperationRollback: true}
+var approvedOperations = map[string]bool{
+	OperationValidate: true, OperationPrepare: true, OperationStart: true, OperationHealth: true, OperationRollback: true,
+	MutationPrepareNetwork: true, MutationPrepareVolume: true, MutationCreateApp: true,
+	MutationCreateWeb: true, MutationStart: true,
+}
 
 func ValidatePolicy(p Policy) error {
 	if p.ProjectPrefix != ProjectPrefix || p.ApprovedRoutingNetwork == "" || p.ApprovedRoutingNetwork == ProductionNetwork {

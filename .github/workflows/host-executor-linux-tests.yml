@@ -63,6 +63,10 @@ jobs:
         run: go test ./internal/dockerhelper -run 'TestLinuxDescriptor|TestLinuxAuditDescriptor|TestLinuxAtomicState' -count=1 -v
       - name: Run Stage 4C.1 read-only Docker API fake-socket tests
         run: go test ./internal/dockerhelper -run 'TestReadOnlyDockerClient' -count=1 -v
+      - name: Run Stage 4C.2A mutation contract unit tests
+        run: go test ./internal/dockerhelper -run 'Test(BuildMutationPlan|Simulator|PeerPolicy)' -count=1 -v
+      - name: Run Stage 4C.2A mutation contract race tests
+        run: go test -race ./internal/dockerhelper -run 'Test(BuildMutationPlan|Simulator)' -count=1 -v
       - name: Configure disposable restricted MySQL account
         run: |
           sudo apt-get update
