@@ -50,14 +50,16 @@ func TestMySQL8DisposableProvisioning(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer rows.Close()
+	var grantLines []string
 	for rows.Next() {
 		var grants string
 		if e = rows.Scan(&grants); e != nil {
 			t.Fatal(e)
 		}
-		if strings.Contains(strings.ToUpper(grants), "GRANT OPTION") || strings.Contains(strings.ToUpper(grants), " ON *.* ") {
-			t.Fatalf("overbroad grant: %s", grants)
-		}
+		grantLines = append(grantLines, grants)
+	}
+	if e = validateSchoolGrants(grantLines, dbName, user); e != nil {
+		t.Fatalf("grant validation: %v (%v)", e, grantLines)
 	}
 	var grantedDB string
 	if e = db.QueryRow("SELECT Db FROM mysql.db WHERE User=? LIMIT 1", user).Scan(&grantedDB); e != nil {
