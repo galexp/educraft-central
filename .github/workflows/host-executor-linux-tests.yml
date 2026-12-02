@@ -61,6 +61,8 @@ jobs:
         run: go test ./internal/dockerhelper -run TestLinuxReadOnlyHelperUnixSocketIntegration -count=1 -v
       - name: Run Stage 4B Linux descriptor security tests
         run: go test ./internal/dockerhelper -run 'TestLinuxDescriptor|TestLinuxAuditDescriptor|TestLinuxAtomicState' -count=1 -v
+      - name: Run Stage 4C.1 read-only Docker API fake-socket tests
+        run: go test ./internal/dockerhelper -run 'TestReadOnlyDockerClient' -count=1 -v
       - name: Configure disposable restricted MySQL account
         run: |
           sudo apt-get update

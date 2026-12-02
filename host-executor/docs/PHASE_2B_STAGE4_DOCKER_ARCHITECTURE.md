@@ -1,6 +1,6 @@
 # EduCraft360 Phase 2B Stage 4 — Restricted Docker Helper
 
-Status: Stage 4A policy/model and Stage 4B authenticated read-only helper implemented. This document does not authorize Docker-socket access, container creation on the production VPS, Provisioner apply mode, or changes to the live Nginx/MySQL/Redis stack.
+Status: Stage 4A policy/model, Stage 4B authenticated read-only helper and Stage 4C.1 read-only Docker API adapter implemented. This document does not authorize Docker-socket access, container creation on the production VPS, Provisioner apply mode, or changes to the live Nginx/MySQL/Redis stack.
 
 ## 1. Current implementation baseline
 
@@ -475,3 +475,21 @@ The remaining Linux limitation is the unavoidable race between an initial
 policy/configuration inspection and service startup; runtime state operations
 are anchored to descriptors and fail closed when descriptors no longer match
 the required type, owner, mode or link count.
+
+## 17. Stage 4C.1 read-only Docker API adapter
+
+Stage 4C.1 adds a narrow `ReadOnlyDockerClient` with only daemon identity,
+container inspect, network inspect, volume inspect and composed deployment
+inspection methods. It accepts only an explicitly configured Unix socket;
+production socket paths, TCP endpoints, Docker environment variables and
+default contexts are not used. Before every resource inspection it calls
+`/_ping`, `/version` and `/info`, then requires the configured daemon ID to
+match exactly. Responses are bounded, status-checked and decoded into typed
+records. No generic request method is exposed.
+
+Inspection is independent of names alone: managed/school/project/plan/nonce
+labels, exact derived names, immutable image references, private-network
+membership and volume persistence are checked together. The routing bridge is
+rejected as container membership. Persistent volumes are inspected but are
+never treated as disposable. The adapter is not wired into the Stage 4B HTTP
+service and does not authorize or perform any mutation.
