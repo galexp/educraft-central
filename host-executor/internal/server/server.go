@@ -223,7 +223,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	}}
 	go func() {
 		<-ctx.Done()
-		_ = h.Shutdown(context.Background())
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = h.Shutdown(shutdownCtx)
+		cancel()
 		_ = raw.Close()
 		removeOwnedSocket(s.Config.SocketPath, socketInfo)
 	}()

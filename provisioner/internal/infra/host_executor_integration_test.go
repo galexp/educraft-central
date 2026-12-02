@@ -4,12 +4,14 @@ package infra
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -37,15 +39,38 @@ func TestHostExecutorRealValidationAPI(t *testing.T) {
 	socket := filepath.Join(socketDir, "executor.sock")
 	app := "registry/app@sha256:" + strings.Repeat("a", 64)
 	web := "registry/web@sha256:" + strings.Repeat("b", 64)
-	cmd := exec.Command("go", "run", "./cmd/executor")
+	binary := filepath.Join(root, "host-executor")
+	build := exec.Command("go", "build", "-o", binary, "./cmd/executor")
+	build.Dir = hostRoot
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build host executor: %v\n%s", err, output)
+	}
+	cmd := exec.Command(binary)
 	cmd.Dir = hostRoot
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
 	cmd.Env = append(os.Environ(), "HOST_EXECUTOR_SOCKET="+socket, "HOST_EXECUTOR_DEPLOYMENT_ROOT="+root, "HOST_EXECUTOR_ROUTING_NETWORK=educraft360-school-routing", "HOST_EXECUTOR_ALLOWED_UIDS="+strconv.Itoa(os.Getuid()), "HOST_EXECUTOR_ALLOWED_GIDS=", "HOST_EXECUTOR_APP_IMAGES="+app, "HOST_EXECUTOR_WEB_IMAGES="+web, "HOST_EXECUTOR_AUDIT_LOG="+filepath.Join(root, "audit.jsonl"), "HOST_EXECUTOR_SERVICE_USER=integration-executor")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer cmd.Process.Kill()
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
+	t.Cleanup(func() {
+		if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
+			return
+		}
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-waitDone:
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			select {
+			case <-waitDone:
+			case <-time.After(2 * time.Second):
+				t.Error("host executor process did not terminate")
+			}
+		}
+	})
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(socket); err == nil {
