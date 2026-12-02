@@ -27,6 +27,10 @@ func fakeDockerSocket(t *testing.T, handler http.Handler) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(path, 0600); err != nil {
+		_ = l.Close()
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = l.Close() })
 	s := &http.Server{Handler: handler}
 	go s.Serve(l)
