@@ -184,7 +184,7 @@ func ValidatePlan(plan ConnectivityPlan, p Policy) error {
 	if len(redisTargets) == 0 {
 		redisTargets = p.ApprovedDestinations
 	}
-	if len("educraft_")+len(plan.Identity.Slug) > 64 || len("school_")+len(plan.Identity.Slug) > 32 || plan.Egress.MySQL.Schema != "educraft_"+strings.ReplaceAll(plan.Identity.Slug, "-", "_") || plan.Egress.MySQL.Username != "school_"+plan.Identity.Slug || plan.Egress.MySQL.Destination == "" || !mysqlTargets[plan.Egress.MySQL.Destination] || plan.Egress.MySQL.Port != 3306 || plan.Egress.MySQL.MaxConns <= 0 || plan.Egress.MySQL.MaxConns > p.MaxConnections || !token(plan.Egress.MySQL.Schema) || !token(plan.Egress.MySQL.Username) || !credentialRef(plan.Egress.MySQL.Credential, plan.Identity.Slug) {
+	if len("educraft_school_")+len(plan.Identity.Slug) > 64 || len("ec_")+len(plan.Identity.Slug) > 32 || plan.Egress.MySQL.Schema != "educraft_school_"+plan.Identity.Slug || plan.Egress.MySQL.Username != "ec_"+plan.Identity.Slug || plan.Egress.MySQL.Destination == "" || !mysqlTargets[plan.Egress.MySQL.Destination] || plan.Egress.MySQL.Port != 3306 || plan.Egress.MySQL.MaxConns <= 0 || plan.Egress.MySQL.MaxConns > p.MaxConnections || !token(plan.Egress.MySQL.Schema) || !token(plan.Egress.MySQL.Username) || !credentialRef(plan.Egress.MySQL.Credential, plan.Identity.Slug) {
 		return fmt.Errorf("MySQL egress policy is invalid")
 	}
 	if plan.Egress.Redis.Destination == "" || !redisTargets[plan.Egress.Redis.Destination] || plan.Egress.Redis.Port != 6379 || plan.Egress.Redis.MaxConns <= 0 || plan.Egress.Redis.MaxConns > p.MaxConnections || !p.ApprovedRedisACLs[plan.Egress.Redis.ACL] || !strings.HasPrefix(plan.Egress.Redis.KeyPrefix, plan.Identity.Slug+":") || !credentialRef(plan.Egress.Redis.Credential, plan.Identity.Slug) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -58,5 +59,21 @@ func TestStatfsCapacityUsesReadOnlyInspection(t *testing.T) {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(t.TempDir(), &st); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestProductionPreflightFailsClosedWithoutIndependentEvidence(t *testing.T) {
+	r := RunProductionPreflight(context.Background(), ProductionPreflightConfig{
+		Coexistence: CoexistenceConfig{RootlessSocket: "/run/educraft.sock", DataRoot: "/tmp/data", RuntimeDir: "/tmp/runtime", ServiceUID: 1001, ServiceGID: 1001, MinFreeBytes: 1, MinCPUs: 1},
+		CentralURL:  "https://central.example", ProvisionerID: "p1", ProvisionerSecretConfigured: true, SchoolID: "school-1", DeploymentSlug: "alpha", Domain: "alpha.example.com",
+		AppImage: "registry/app@sha256:" + strings.Repeat("a", 64), WebImage: "registry/web@sha256:" + strings.Repeat("b", 64),
+	})
+	if r.Ready {
+		t.Fatal("preflight claimed readiness without host evidence")
+	}
+	for _, check := range r.Checks {
+		if strings.Contains(check.Detail, "secret") && strings.Contains(check.Detail, "configured") {
+			t.Fatal("secret detail exposed")
+		}
 	}
 }

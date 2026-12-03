@@ -1,0 +1,24 @@
+'use client';
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { api, post, Row, str } from '@/lib/api';
+import styles from '../../dashboard.module.css';
+import modalStyles from '../deployments.module.css';
+type Detail = Row & { steps?: Row[]; progress?: Row; configuration?: Row };
+type Audit = {items:Row[]; pagination:{total:number}};
+export default function DeploymentDetail({params}:{params:Promise<{id:string}>}) {
+ const [id,setId]=useState(''); const [detail,setDetail]=useState<Detail>(); const [audit,setAudit]=useState<Audit>(); const [auditOffset,setAuditOffset]=useState(0); const [confirmAction,setConfirmAction]=useState<'approve'|'queue'|'retry'>(); const [error,setError]=useState(''); const [busy,setBusy]=useState(false);
+ useEffect(()=>{void params.then(p=>setId(p.id));},[params]);
+ const load=()=>{if(!id)return; Promise.all([api<Detail>(`/provisioning/${encodeURIComponent(id)}`),api<Audit>(`/provisioning/${encodeURIComponent(id)}/audit?limit=10&offset=${auditOffset}`)]).then(([d,a])=>{setDetail(d);setAudit(a);setError('');}).catch(e=>setError(e.message));};
+ useEffect(load,[id,auditOffset]);
+ async function action(kind:'approve'|'queue'|'retry'){setConfirmAction(undefined);setBusy(true);try{await post(`/provisioning/${encodeURIComponent(id)}/${kind}`,{});load();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
+ if(!detail&&!error)return <p role="status">Loading deployment…</p>;
+ const steps=(detail?.steps||[]) as Row[]; const progress=(detail?.progress||{}) as Row;
+ return <div className={styles.dashboard}><div className="bar"><div><Link href="/deployments">← Deployments</Link><h1 className="top-title">{str(detail?.school_name)} deployment</h1><p className="subtitle">{str(detail?.id)} · {str(detail?.status).replaceAll('_',' ')}</p></div><div className="toolbar">{str(detail?.status)==='pending_approval'&&<button className="btn" disabled={busy} onClick={()=>setConfirmAction('approve')}>Approve</button>}{(str(detail?.status)==='approved'||str(detail?.status)==='failed')&&<button className="btn" disabled={busy} onClick={()=>setConfirmAction(str(detail?.status)==='failed'?'retry':'queue')}>{str(detail?.status)==='failed'?'Retry':'Queue'}</button>}</div></div>
+ {error&&<p className="error" role="alert">{error}</p>}
+ <section className={styles.panel}><h2>Progress</h2><p>{str(progress.completed)} of {str(progress.total)} stages completed ({str(progress.percent)}%).</p><div style={{display:'grid',gap:10,marginTop:16}}>{steps.map(s=><div key={str(s.step)} className="bar" style={{borderTop:'1px solid #eee',paddingTop:10}}><span><strong>{str(s.step).replaceAll('_',' ')}</strong>{str(s.message)&&<small style={{display:'block'}}>{str(s.message)}</small>}</span><span className={`badge ${str(s.status)}`}>{str(s.status)}</span></div>)}</div></section>
+ <section className={styles.panel}><h2>Configuration review</h2><div className="form">{Object.entries((detail?.configuration||{})).map(([k,v])=><div className="field" key={k}><span>{k.replaceAll('_',' ')}</span><strong>{str(v)||'—'}</strong></div>)}</div><p style={{marginTop:16}}>Configuration is immutable for this provisioning request. Changes require a new reviewed request.</p></section>
+ <section className={styles.panel}><div className="bar"><h2>Audit activity</h2><span>{audit?.pagination.total||0} events</span></div>{!audit?.items.length?<p>No audit activity recorded.</p>:audit.items.map(a=><article key={str(a.id)} style={{padding:'12px 0',borderTop:'1px solid #eee'}}><strong>{str(a.action)}</strong><small style={{display:'block'}}>{str(a.actor_name)||'System'} · {str(a.created_at)?new Date(str(a.created_at)).toLocaleString():'—'}</small></article>)}{audit&&<div className="toolbar" style={{marginTop:16}}><button className="btn secondary" disabled={auditOffset===0} onClick={()=>setAuditOffset(Math.max(0,auditOffset-10))}>Previous</button><span>Showing {auditOffset+1}–{Math.min(auditOffset+10,audit.pagination.total)} of {audit.pagination.total}</span><button className="btn secondary" disabled={auditOffset+10>=audit.pagination.total} onClick={()=>setAuditOffset(auditOffset+10)}>Next</button></div>}</section>
+ {confirmAction&&<div className={modalStyles.backdrop} role="presentation"><div className={modalStyles.modal} role="dialog" aria-modal="true" aria-labelledby="deployment-confirm-title"><h2 id="deployment-confirm-title">Confirm {confirmAction}</h2><p>This action is recorded in the deployment audit trail. Live execution remains subject to infrastructure readiness gates.</p><div className={modalStyles.modalActions}><button className="btn secondary" onClick={()=>setConfirmAction(undefined)}>Cancel</button><button className="btn" disabled={busy} onClick={()=>action(confirmAction)}>Confirm</button></div></div></div>}
+ </div>;
+}

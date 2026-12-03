@@ -3,7 +3,6 @@ package jobs
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,20 +111,27 @@ func (o *Orchestrator) Execute(ctx context.Context, job *central.Job, plan provi
 	}
 	var env []byte
 	if readErr == nil {
-		if !strings.Contains(string(existing), "APP_KEY=") || !strings.Contains(string(existing), "DB_PASSWORD=") {
+		if !strings.Contains(string(existing), "APP_KEY=") || !strings.Contains(string(existing), "DB_CREDENTIAL_REF=") {
 			return fmt.Errorf("existing environment is incomplete")
 		}
 		env = existing
 	} else {
-		password, err := o.Adapters.Database.PrepareDatabase(workCtx, plan.DatabaseName, plan.DatabaseUser)
+		secureDB, ok := o.Adapters.Database.(infra.CredentialDatabase)
+		if !ok {
+			return fmt.Errorf("database adapter must provide opaque credential references")
+		}
+		result, err := secureDB.PrepareDatabaseReference(workCtx, plan.DeploymentSlug, plan.JobID, plan.DatabaseName, plan.DatabaseUser, plan.DeploymentPlanHash)
 		if err != nil {
 			return err
+		}
+		if result.CredentialRef == "" || result.State != "completed" || result.DeploymentID != plan.JobID {
+			return fmt.Errorf("database credential handoff is incomplete")
 		}
 		appKey, err := infra.GenerateAppKey()
 		if err != nil {
 			return err
 		}
-		env = infra.RenderEnv(appKey, plan.DatabaseName, plan.DatabaseUser, password)
+		env = infra.RenderCredentialRefEnv(appKey, result.CredentialRef)
 		if err = o.Adapters.Filesystem.WriteAtomic(workCtx, envPath, env, 0600); err != nil {
 			return err
 		}
@@ -172,11 +178,10 @@ func (o *Orchestrator) Execute(ctx context.Context, job *central.Job, plan provi
 			return fmt.Errorf("certificate adapter returned unavailable certificate file")
 		}
 	}
-	u, parseErr := url.Parse(plan.Domain)
-	if parseErr != nil || u.Scheme != "https" || u.Hostname() == "" || u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("invalid deployment domain for nginx")
+	proxyConfig, err := infra.BuildSchoolNginxConfig(plan.Domain, certFile, keyFile, plan.WebAlias)
+	if err != nil {
+		return err
 	}
-	proxyConfig := []byte(fmt.Sprintf("server { listen 443 ssl; server_name %s; ssl_certificate %s; ssl_certificate_key %s; location / { proxy_pass http://%s:80; } location ~ \\.php$ { return 404; } }\n", u.Hostname(), certFile, keyFile, plan.WebAlias))
 	if err = o.Adapters.Proxy.Validate(workCtx, proxyConfig); err != nil {
 		return err
 	}

@@ -1,6 +1,9 @@
 package provision
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +19,7 @@ type Plan struct {
 	PrivateNetwork, RoutingNetwork, WebAlias, StoragePath, BootstrapPath, EnvPath, ComposePath            string
 	Operations                                                                                            []string
 	Spec                                                                                                  infra.DeploymentSpec
+	DeploymentPlanHash                                                                                    string
 }
 type PlanOptions struct {
 	AllowedDomains, AllowedAppImages, AllowedWebImages []string
@@ -85,11 +89,13 @@ func BuildPlanWithOptions(job central.Job, options PlanOptions) (Plan, error) {
 	}
 	database := "educraft_" + job.DeploymentSlug
 	user := "school_" + job.DeploymentSlug
-	spec := infra.DeploymentSpec{ProjectName: project, ProjectPrefix: prefix, AppImage: job.AppImage, WebImage: job.WebImage, PrivateNetwork: project + "_private", RoutingNetwork: routing, WebAlias: project + "-web", DeploymentRoot: root, DeploymentDir: dir, ComposePath: filepath.Join(dir, "compose.yml"), StoragePath: filepath.Join(dir, "storage"), BootstrapPath: filepath.Join(dir, "bootstrap-cache"), Domain: job.Domain, AppHealthCheck: "php artisan about --only=environment >/dev/null", WebHealthCheck: "wget -qO- http://127.0.0.1/health >/dev/null"}
+	spec := infra.DeploymentSpec{ProjectName: project, ProjectPrefix: prefix, AppImage: job.AppImage, WebImage: job.WebImage, PrivateNetwork: project + "_private", RoutingNetwork: routing, WebAlias: project + "-web", DeploymentRoot: root, DeploymentDir: dir, ComposePath: filepath.Join(dir, "compose.yml"), StoragePath: filepath.Join(dir, "storage"), BootstrapPath: filepath.Join(dir, "bootstrap-cache"), Domain: job.Domain, AppHealthCheck: "php artisan about --only=environment >/dev/null", WebHealthCheck: "wget -qO- http://127.0.0.1/health >/dev/null", MemoryMB: 512, CPUs: 1}
 	if err := infra.ValidateDeploymentSpec(spec); err != nil {
 		return Plan{}, err
 	}
-	return Plan{JobID: job.JobID, DeploymentSlug: job.DeploymentSlug, Directory: dir, ProjectName: project, DatabaseName: database, DatabaseUser: user, Domain: job.Domain, AppImage: job.AppImage, WebImage: job.WebImage, PrivateNetwork: project + "_private", RoutingNetwork: routing, WebAlias: project + "-web", StoragePath: filepath.Join(dir, "storage"), BootstrapPath: filepath.Join(dir, "bootstrap-cache"), EnvPath: filepath.Join(dir, ".env"), ComposePath: filepath.Join(dir, "compose.yml"), Spec: spec, Operations: []string{"validate deployment and conflicts", "create isolated directory and persistent mounts", "generate school-specific configuration and secrets", "start approved compose project", "validate and activate reverse proxy", "run health checks"}}, nil
+	b, _ := json.Marshal(spec)
+	digest := sha256.Sum256(b)
+	return Plan{JobID: job.JobID, DeploymentSlug: job.DeploymentSlug, Directory: dir, ProjectName: project, DatabaseName: database, DatabaseUser: user, Domain: job.Domain, AppImage: job.AppImage, WebImage: job.WebImage, PrivateNetwork: project + "_private", RoutingNetwork: routing, WebAlias: project + "-web", StoragePath: filepath.Join(dir, "storage"), BootstrapPath: filepath.Join(dir, "bootstrap-cache"), EnvPath: filepath.Join(dir, ".env"), ComposePath: filepath.Join(dir, "compose.yml"), Spec: spec, DeploymentPlanHash: hex.EncodeToString(digest[:]), Operations: []string{"validate deployment and conflicts", "create isolated directory and persistent mounts", "generate school-specific configuration and secrets", "start approved compose project", "validate and activate reverse proxy", "run health checks"}}, nil
 }
 func approvedImage(value string, allowed []string) bool {
 	if strings.TrimSpace(value) != value || strings.ContainsAny(value, "\r\n\t ") {

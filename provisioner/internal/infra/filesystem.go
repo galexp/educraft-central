@@ -140,3 +140,7 @@ func GenerateSecret(length int) (string, error) {
 func RenderEnv(appKey, dbName, dbUser, dbPassword string) []byte {
 	return []byte(fmt.Sprintf("APP_KEY=%s\nDB_DATABASE=%s\nDB_USERNAME=%s\nDB_PASSWORD=%s\n", appKey, dbName, dbUser, dbPassword))
 }
+
+func RenderCredentialRefEnv(appKey, credentialRef string) []byte {
+	return []byte(fmt.Sprintf("APP_KEY=%s\nDB_CREDENTIAL_REF=%s\n", appKey, credentialRef))
+}

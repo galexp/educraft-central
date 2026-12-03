@@ -186,8 +186,8 @@ func TestDurableSimulationRejectsCrossSchoolDomainAndEgressAdoption(t *testing.T
 	secondPlan.Gateway.Endpoint.EndpointID = "endpoint-beta"
 	secondPlan.Gateway.Endpoint.WebResourceID = "web-beta"
 	secondPlan.Gateway.Endpoint.LoopbackAddr = "127.0.0.2"
-	secondPlan.Egress.MySQL.Schema = "educraft_beta_school"
-	secondPlan.Egress.MySQL.Username = "school_beta-school"
+	secondPlan.Egress.MySQL.Schema = "educraft_school_beta-school"
+	secondPlan.Egress.MySQL.Username = "ec_beta-school"
 	secondPlan.Egress.MySQL.Credential = "credref-beta-school-mysql"
 	secondPlan.Egress.Redis.Credential = "credref-beta-school-redis"
 	secondPlan.Credentials = []CredentialReference{{ReferenceID: secondPlan.Egress.MySQL.Credential, Kind: "mysql", Owner: secondPlan.Identity.Slug, ExpiresAt: time.Now().Add(time.Hour)}, {ReferenceID: secondPlan.Egress.Redis.Credential, Kind: "redis", Owner: secondPlan.Identity.Slug, ExpiresAt: time.Now().Add(time.Hour)}}

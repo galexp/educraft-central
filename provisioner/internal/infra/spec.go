@@ -9,7 +9,11 @@ import (
 	"github.com/techknights/educraft360-central/provisioner/internal/security"
 )
 
-type DeploymentSpec struct{ ProjectName, ProjectPrefix, AppImage, WebImage, PrivateNetwork, RoutingNetwork, WebAlias, DeploymentRoot, DeploymentDir, ComposePath, StoragePath, BootstrapPath, Domain, AppHealthCheck, WebHealthCheck string }
+type DeploymentSpec struct {
+	ProjectName, ProjectPrefix, AppImage, WebImage, PrivateNetwork, RoutingNetwork, WebAlias, DeploymentRoot, DeploymentDir, ComposePath, StoragePath, BootstrapPath, Domain, AppHealthCheck, WebHealthCheck string
+	MemoryMB                                                                                                                                                                                                 int
+	CPUs                                                                                                                                                                                                     int
+}
 
 const TrustedProjectPrefix = "educraft-school-"
 

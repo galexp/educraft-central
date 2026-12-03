@@ -13,6 +13,9 @@ import (
 
 func main() {
 	c := dbhelper.Config{SocketPath: os.Getenv("DB_HELPER_SOCKET"), AuditPath: os.Getenv("DB_HELPER_AUDIT"), StatePath: os.Getenv("DB_HELPER_STATE"), SigningKey: os.Getenv("DB_HELPER_SIGNING_KEY"), KeyID: os.Getenv("DB_HELPER_SIGNING_KEY_ID"), ServiceUser: os.Getenv("DB_HELPER_SERVICE_USER"), DSN: os.Getenv("DB_HELPER_DSN"), AllowedUIDs: parseIDs(os.Getenv("DB_HELPER_ALLOWED_UIDS")), AllowedGIDs: parseIDs(os.Getenv("DB_HELPER_ALLOWED_GIDS")), PeerPolicy: envPolicy(), MaxConcurrent: 2, MaxPerMinute: 30, ApplyEnabled: envBool("DB_HELPER_APPLY_ENABLED")}
+	if root := strings.TrimSpace(os.Getenv("DB_HELPER_CREDENTIAL_ROOT")); root != "" {
+		c.CredentialHandoff = dbhelper.FileHandoff{Root: root}
+	}
 	s, e := dbhelper.New(c)
 	if e != nil {
 		log.Fatal(e)

@@ -12,6 +12,12 @@ type Filesystem interface {
 type Database interface {
 	PrepareDatabase(context.Context, string, string) (password string, err error)
 }
+type CredentialDatabase interface {
+	PrepareDatabaseReference(context.Context, string, string, string, string, string) (CredentialResult, error)
+}
+type CredentialResult struct {
+	SchoolID, DeploymentID, DatabaseName, Username, CredentialRef, State string
+}
 type Docker interface {
 	ReconcileCompose(context.Context, DeploymentSpec, []byte) error
 	Healthy(context.Context, DeploymentSpec) error

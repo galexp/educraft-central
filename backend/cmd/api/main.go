@@ -928,6 +928,10 @@ func (s *Server) approveProvisioning(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, map[string]any{"approved": true, "id": requestID, "status": "approved"})
 }
 func (s *Server) queueProvisioning(w http.ResponseWriter, r *http.Request) {
+	if len(deploymentBlockers()) > 0 {
+		s.denyBlockedDeployment(w, r)
+		return
+	}
 	requestID := strings.TrimSpace(r.PathValue("id"))
 	if requestID == "" {
 		fail(w, 400, "provisioning request id is required")
@@ -955,6 +959,10 @@ func (s *Server) provisionerIdentity(r *http.Request) string {
 
 func (s *Server) claimProvisioning(w http.ResponseWriter, r *http.Request) {
 	if !s.authenticateProvisioner(w, r) {
+		return
+	}
+	if len(deploymentBlockers()) > 0 {
+		s.denyBlockedDeployment(w, r)
 		return
 	}
 	tx, err := s.db.Begin(r.Context())
@@ -2197,7 +2205,11 @@ func main() {
 	mux.HandleFunc("POST /installation-invitations", s.origin(s.guard(s.createInvitation, "owner", "admin")))
 	mux.HandleFunc("PATCH /schools/status", s.origin(s.guard(s.schoolStatus, "owner", "admin")))
 	mux.HandleFunc("GET /provisioning", s.guard(s.listProvisioning, "owner", "admin", "support"))
+	mux.HandleFunc("GET /provisioning/prerequisites", s.guard(s.deploymentPrerequisites, "owner", "admin", "support"))
 	mux.HandleFunc("GET /provisioning/jobs", s.guard(s.listProvisioning, "owner", "admin", "support"))
+	mux.HandleFunc("GET /provisioning/{id}", s.guard(s.provisioningDetail, "owner", "admin", "support"))
+	mux.HandleFunc("GET /provisioning/{id}/configuration", s.guard(s.provisioningConfiguration, "owner", "admin", "support"))
+	mux.HandleFunc("GET /provisioning/{id}/audit", s.guard(s.provisioningAudit, "owner", "admin", "support"))
 	mux.HandleFunc("POST /provisioning/{id}/approve", s.origin(s.guard(s.approveProvisioning, "owner", "admin")))
 	mux.HandleFunc("POST /provisioning/{id}/queue", s.origin(s.guard(s.queueProvisioning, "owner", "admin")))
 	mux.HandleFunc("POST /provisioning/{id}/retry", s.origin(s.guard(s.retryProvisioning, "owner", "admin")))

@@ -16,6 +16,7 @@ export const useOperatorRole = () => useContext(OperatorRole);
 const navigation = [
   ['/', 'Overview', LayoutDashboard],
   ['/schools', 'Schools', School],
+  ['/deployments', 'Deployments', School],
   ['/invitations', 'Installation Links', KeyRound],
   ['/subscriptions', 'Subscriptions', Wallet],
   ['/invoices', 'Invoices', Receipt],

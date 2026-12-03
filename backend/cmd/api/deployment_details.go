@@ -1,0 +1,136 @@
+package main
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var deploymentStepOrder = []string{"validated", "database_prepared", "configuration_generated", "containers_started", "routing_configured", "health_verified", "awaiting_installation"}
+
+func pageSize(r *http.Request) int {
+	n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if n <= 0 {
+		n = 25
+	}
+	if n > 100 {
+		n = 100
+	}
+	return n
+}
+
+func pageOffset(r *http.Request) int {
+	n, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+func (s *Server) provisioningDetail(w http.ResponseWriter, r *http.Request) {
+	requestID := strings.TrimSpace(r.PathValue("id"))
+	if requestID == "" {
+		fail(w, http.StatusBadRequest, "provisioning request id is required")
+		return
+	}
+	var item = map[string]any{}
+	var created, updated time.Time
+	var schoolID, name, code, email, phone, address, website, domain, hosting, slug, target, appImage, webImage, status, correlation, failure string
+	var attempts int
+	err := s.db.QueryRow(r.Context(), `SELECT pr.id::text,pr.school_id::text,sc.name,sc.code,sc.contact_email,sc.contact_phone,sc.address,sc.website,sc.domain,sc.hosting,pr.deployment_slug,pr.deployment_target,pr.app_image,pr.web_image,pr.status,pr.correlation_id,pr.failure_message,pr.attempt_count,pr.created_at,pr.updated_at FROM provisioning_requests pr JOIN schools sc ON sc.id=pr.school_id WHERE pr.id=$1`, requestID).Scan(&requestID, &schoolID, &name, &code, &email, &phone, &address, &website, &domain, &hosting, &slug, &target, &appImage, &webImage, &status, &correlation, &failure, &attempts, &created, &updated)
+	if err != nil {
+		fail(w, http.StatusNotFound, "provisioning request not found")
+		return
+	}
+	item["id"], item["school_id"], item["school_name"], item["school_code"] = requestID, schoolID, name, code
+	item["school_contact_email"], item["school_contact_phone"], item["school_address"], item["school_website"] = email, phone, address, website
+	item["domain"], item["hosting"], item["deployment_slug"], item["deployment_target"] = domain, hosting, slug, target
+	item["app_image"], item["web_image"], item["status"], item["correlation_id"] = appImage, webImage, status, correlation
+	item["failure_message"], item["attempt_count"], item["created_at"], item["updated_at"] = failure, attempts, created, updated
+	item["configuration"] = map[string]any{"deployment_slug": slug, "deployment_target": target, "app_image": appImage, "web_image": webImage, "domain": domain, "database": "restricted school-scoped provisioning required", "redis": "restricted school-scoped connectivity required", "resources": "host capacity preflight required"}
+	rows, err := s.db.Query(r.Context(), `SELECT step,status,message,started_at,completed_at FROM provisioning_steps WHERE provisioning_id=$1 ORDER BY started_at,step`, requestID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "provisioning steps unavailable")
+		return
+	}
+	defer rows.Close()
+	byStep := map[string]map[string]any{}
+	for rows.Next() {
+		var step, stepStatus, message string
+		var started time.Time
+		var completed *time.Time
+		if err := rows.Scan(&step, &stepStatus, &message, &started, &completed); err != nil {
+			fail(w, 500, "provisioning steps unavailable")
+			return
+		}
+		byStep[step] = map[string]any{"step": step, "status": stepStatus, "message": message, "started_at": started, "completed_at": completed}
+	}
+	steps := make([]map[string]any, 0, len(deploymentStepOrder))
+	completed := 0
+	for _, step := range deploymentStepOrder {
+		if value, ok := byStep[step]; ok {
+			steps = append(steps, value)
+			if value["status"] == "succeeded" {
+				completed++
+			}
+		} else {
+			steps = append(steps, map[string]any{"step": step, "status": "pending", "message": "Waiting for provisioner", "completed_at": nil})
+		}
+	}
+	item["steps"] = steps
+	item["progress"] = map[string]any{"completed": completed, "total": len(deploymentStepOrder), "percent": completed * 100 / len(deploymentStepOrder)}
+	reply(w, 200, item)
+}
+
+func (s *Server) provisioningAudit(w http.ResponseWriter, r *http.Request) {
+	requestID := strings.TrimSpace(r.PathValue("id"))
+	if requestID == "" {
+		fail(w, 400, "provisioning request id is required")
+		return
+	}
+	var exists bool
+	if err := s.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM provisioning_requests WHERE id=$1)`, requestID).Scan(&exists); err != nil || !exists {
+		fail(w, 404, "provisioning request not found")
+		return
+	}
+	limit, offset := pageSize(r), pageOffset(r)
+	var total int
+	if err := s.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM audit_events WHERE entity_type='provisioning_request' AND entity_id=$1`, requestID).Scan(&total); err != nil {
+		fail(w, 500, "audit unavailable")
+		return
+	}
+	rows, err := s.db.Query(r.Context(), `SELECT a.id::text,a.action,a.entity_type,a.entity_id,a.details,a.created_at,COALESCE(o.name,''),COALESCE(o.email,'') FROM audit_events a LEFT JOIN operators o ON o.id=a.actor_id WHERE a.entity_type='provisioning_request' AND a.entity_id=$1 ORDER BY a.created_at DESC,a.id DESC LIMIT $2 OFFSET $3`, requestID, limit, offset)
+	if err != nil {
+		fail(w, 500, "audit unavailable")
+		return
+	}
+	defer rows.Close()
+	events := make([]map[string]any, 0)
+	for rows.Next() {
+		var idv, action, typ, entity, actorName, actorEmail string
+		var details any
+		var at time.Time
+		if err := rows.Scan(&idv, &action, &typ, &entity, &details, &at, &actorName, &actorEmail); err != nil {
+			fail(w, 500, "audit unavailable")
+			return
+		}
+		events = append(events, map[string]any{"id": idv, "action": action, "entity_type": typ, "entity_id": entity, "details": details, "created_at": at, "actor_name": actorName, "actor_email": actorEmail})
+	}
+	reply(w, 200, map[string]any{"items": events, "pagination": map[string]any{"limit": limit, "offset": offset, "total": total, "has_more": offset+len(events) < total}})
+}
+
+func (s *Server) provisioningConfiguration(w http.ResponseWriter, r *http.Request) {
+	requestID := strings.TrimSpace(r.PathValue("id"))
+	if requestID == "" {
+		fail(w, 400, "provisioning request id is required")
+		return
+	}
+	var slug, target, appImage, webImage, domain, status string
+	if err := s.db.QueryRow(r.Context(), `SELECT pr.deployment_slug,pr.deployment_target,pr.app_image,pr.web_image,sc.domain,pr.status FROM provisioning_requests pr JOIN schools sc ON sc.id=pr.school_id WHERE pr.id=$1`, requestID).Scan(&slug, &target, &appImage, &webImage, &domain, &status); err != nil {
+		fail(w, 404, "provisioning request not found")
+		return
+	}
+	blockers := deploymentBlockers()
+	reply(w, 200, map[string]any{"id": requestID, "status": status, "configuration": map[string]any{"deployment_slug": slug, "deployment_target": target, "app_image": appImage, "web_image": webImage, "domain": domain, "database": "restricted school-scoped provisioning required", "redis": "restricted school-scoped connectivity required", "resources": "host capacity preflight required"}, "review": map[string]any{"eligible": len(blockers) == 0, "blockers": blockers, "immutable": true}})
+}

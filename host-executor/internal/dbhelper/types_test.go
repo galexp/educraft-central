@@ -2,6 +2,8 @@ package dbhelper
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -96,5 +98,29 @@ func TestCreateUserStatementUsesMySQL8LiteralOnlyForGeneratedPassword(t *testing
 	}
 	if _, err = createUserStatement("ec_alpha", "bad' OR '1'='1"); err == nil {
 		t.Fatal("unsafe password literal accepted")
+	}
+}
+
+func TestFileHandoffWritesOpaqueSchoolBoundSecret(t *testing.T) {
+	root := t.TempDir()
+	h := FileHandoff{Root: root}
+	ref, err := h.DeliverSchool("alpha-school", Credentials{DatabaseName: "educraft_school_alpha-school", Username: "ec_alpha-school", Password: "secret-value"})
+	if err != nil || !strings.HasPrefix(ref, "credref-alpha-school-") {
+		t.Fatalf("handoff: %q %v", ref, err)
+	}
+	p := filepath.Join(root, "alpha-school", "database.env")
+	st, err := os.Stat(p)
+	if err != nil || st.Mode().Perm() != 0600 {
+		t.Fatalf("secret permissions: %v %v", st, err)
+	}
+	b, _ := os.ReadFile(p)
+	if !strings.Contains(string(b), "DB_PASSWORD=secret-value") {
+		t.Fatal("secret file missing password")
+	}
+	if _, err = h.DeliverSchool("alpha-school", Credentials{DatabaseName: "d", Username: "u", Password: "new"}); err == nil {
+		t.Fatal("existing credential was overwritten")
+	}
+	if _, err = h.DeliverSchool("../other", Credentials{}); err == nil {
+		t.Fatal("traversal accepted")
 	}
 }

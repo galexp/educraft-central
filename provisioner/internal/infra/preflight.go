@@ -39,6 +39,100 @@ type CoexistenceReport struct {
 	Checks []PreflightCheck `json:"checks"`
 }
 
+// ProductionPreflightConfig contains only non-secret evidence and paths. It is
+// intentionally separate from the deployment job so a preflight can never
+// acquire credentials or execute infrastructure operations.
+type ProductionPreflightConfig struct {
+	Coexistence                   CoexistenceConfig
+	CentralURL                    string
+	ProvisionerID                 string
+	ProvisionerSecretConfigured   bool
+	SchoolID                      string
+	DeploymentSlug                string
+	Domain                        string
+	AppImage                      string
+	WebImage                      string
+	DatabaseDestination           string
+	RedisDestination              string
+	GatewayConfigPath             string
+	CertificateDirectory          string
+	BackupRoot                    string
+	CredentialReferenceConfigured bool
+}
+
+type ProductionPreflightReport struct {
+	Ready  bool             `json:"ready"`
+	Mode   string           `json:"mode"`
+	Checks []PreflightCheck `json:"checks"`
+}
+
+// RunProductionPreflight is read-only. It validates configuration and local
+// filesystem evidence, then deliberately keeps readiness false until the
+// independently observed Linux rootless/gateway/database acceptance evidence
+// is supplied. It never connects to Docker, MySQL or Redis.
+func RunProductionPreflight(ctx context.Context, c ProductionPreflightConfig) ProductionPreflightReport {
+	r := ProductionPreflightReport{Mode: "production-preflight"}
+	add := func(name string, passed bool, detail string) {
+		r.Checks = append(r.Checks, PreflightCheck{Name: name, Passed: passed, Detail: detail})
+	}
+	coexistence := RunCoexistencePreflight(ctx, c.Coexistence)
+	for _, check := range coexistence.Checks {
+		add("coexistence."+check.Name, check.Passed, check.Detail)
+	}
+	add("trusted_authorization", c.CentralURL != "" && c.ProvisionerID != "" && c.ProvisionerSecretConfigured && c.SchoolID != "", "Central URL, provisioner identity, secret presence and school identity are required (values are never printed)")
+	add("deployment_identity", validSlug(c.DeploymentSlug), "deployment slug must be a validated school identity")
+	add("domain_ownership", validDomain(c.Domain), "domain must be supplied by an approved school record")
+	add("app_image_digest", immutableDigest(c.AppImage), "application image must be an approved immutable sha256 digest")
+	add("web_image_digest", immutableDigest(c.WebImage), "web image must be an approved immutable sha256 digest")
+	add("database_destination", safeDestination(c.DatabaseDestination), "database destination must be explicitly configured")
+	add("redis_destination", safeDestination(c.RedisDestination), "Redis destination must be explicitly configured")
+	add("credential_reference", c.CredentialReferenceConfigured, "opaque credential handoff evidence is required; plaintext credentials are prohibited")
+	add("gateway_configuration", existingPath(c.GatewayConfigPath), "gateway configuration must exist and be operator-owned")
+	add("certificate_configuration", existingPath(c.CertificateDirectory), "certificate directory must exist and be operator-owned")
+	add("backup_configuration", existingPath(c.BackupRoot), "backup root must exist before persistent school data is provisioned")
+	add("independent_production_evidence", false, "requires separately observed rootless daemon, gateway, egress, domain/TLS and rollback evidence on the Ubuntu host")
+	r.Ready = true
+	for _, check := range r.Checks {
+		if !check.Passed {
+			r.Ready = false
+			break
+		}
+	}
+	return r
+}
+
+func immutableDigest(image string) bool {
+	image = strings.TrimSpace(image)
+	return strings.Contains(image, "@sha256:") && len(image[strings.LastIndex(image, "@sha256:")+8:]) == 64
+}
+func validSlug(value string) bool {
+	if value == "" || len(value) > 63 {
+		return false
+	}
+	for i, r := range value {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || (r == '-' && i > 0 && i < len(value)-1) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+func validDomain(value string) bool {
+	value = strings.TrimSpace(value)
+	return value != "" && !strings.ContainsAny(value, "/\\ \t\r\n") && strings.Contains(value, ".")
+}
+func safeDestination(value string) bool {
+	value = strings.TrimSpace(value)
+	return value != "" && !strings.ContainsAny(value, " \t\r\n;|&$`()")
+}
+func existingPath(path string) bool {
+	if path == "" || !filepath.IsAbs(path) {
+		return false
+	}
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink == 0
+}
+
 type ReadOnlyCoexistencePreflight struct{ Config CoexistenceConfig }
 
 func (p ReadOnlyCoexistencePreflight) Check(ctx context.Context) error {

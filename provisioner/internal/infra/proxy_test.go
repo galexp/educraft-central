@@ -84,3 +84,15 @@ func TestNginxConcurrentSchools(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildSchoolNginxConfigRejectsInjection(t *testing.T) {
+	if _, err := BuildSchoolNginxConfig("https://school.example.com; return 200", "/etc/ssl/school.crt", "/etc/ssl/school.key", "educraft-school-alpha-web"); err == nil {
+		t.Fatal("domain directive injection accepted")
+	}
+	if _, err := BuildSchoolNginxConfig("https://school.example.com", "/tmp/../secret.crt", "/etc/ssl/school.key", "educraft-school-alpha-web"); err == nil {
+		t.Fatal("unsafe certificate path accepted")
+	}
+	if _, err := BuildSchoolNginxConfig("https://school.example.com", "/etc/ssl/school.crt", "/etc/ssl/school.key", "127.0.0.1:9000"); err == nil {
+		t.Fatal("arbitrary upstream accepted")
+	}
+}

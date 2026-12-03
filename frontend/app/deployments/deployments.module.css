@@ -1,0 +1,5 @@
+.backdrop { position: fixed; z-index: 30; inset: 0; display: grid; place-items: center; padding: 20px; background: #101b2c99; backdrop-filter: blur(4px); }
+.modal { width: min(100%, 440px); padding: 24px; border: 1px solid #e3e9f1; border-radius: 14px; background: #fff; box-shadow: 0 24px 70px #10273f40; }
+.modal h2 { margin: 0 0 10px; }
+.modal p { color: #708195; line-height: 1.5; }
+.modalActions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }

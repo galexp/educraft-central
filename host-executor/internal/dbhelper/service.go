@@ -161,7 +161,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if existing.State == "completed" {
-			write(w, 200, Response{RequestID: req.Nonce, Valid: true, State: "completed", DatabaseName: existing.DatabaseName, Username: existing.Username})
+			write(w, 200, Response{RequestID: req.Nonce, Valid: true, State: "completed", DatabaseName: existing.DatabaseName, Username: existing.Username, CredentialRef: existing.CredentialRef})
 			return
 		}
 		rec = existing
@@ -190,7 +190,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dbName, user, _ := DerivedIdentifiers(req.SchoolSlug)
-	write(w, 200, Response{RequestID: req.Nonce, Valid: true, State: "completed", DatabaseName: dbName, Username: user})
+	write(w, 200, Response{RequestID: req.Nonce, Valid: true, State: "completed", DatabaseName: dbName, Username: user, CredentialRef: rec.CredentialRef})
 }
 func (s *Service) admit(uid uint32) bool {
 	select {

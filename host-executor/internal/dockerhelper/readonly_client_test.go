@@ -14,7 +14,9 @@ import (
 
 func fakeDockerSocket(t *testing.T, handler http.Handler) string {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "dh-")
+	// Use the platform temp root. On macOS /tmp is commonly a symlink to
+	// /private/tmp, which the production socket validator correctly rejects.
+	root, err := os.MkdirTemp("", "dh-")
 	if err != nil {
 		t.Fatal(err)
 	}

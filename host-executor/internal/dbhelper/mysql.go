@@ -156,7 +156,15 @@ func provision(ctx context.Context, db *sql.DB, r Request, rec *Record, handoff 
 			return e
 		}
 	}
-	if e = handoff.Deliver(Credentials{DatabaseName: dbName, Username: user, Password: password}); e != nil {
+	if sh, ok := handoff.(SchoolHandoff); ok {
+		ref, he := sh.DeliverSchool(r.SchoolSlug, Credentials{DatabaseName: dbName, Username: user, Password: password})
+		if he != nil {
+			return fmt.Errorf("credential handoff failed: %w", he)
+		}
+		if rec != nil {
+			rec.CredentialRef = ref
+		}
+	} else if e = handoff.Deliver(Credentials{DatabaseName: dbName, Username: user, Password: password}); e != nil {
 		return fmt.Errorf("credential handoff failed: %w", e)
 	}
 	return nil

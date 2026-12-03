@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,23 @@ type NginxProxy struct {
 	SchoolConfigDir, ValidateCommand, ReloadCommand string
 	Runner                                          CommandRunner
 	mu                                              sync.Mutex
+}
+
+// BuildSchoolNginxConfig emits the only supported school virtual-host shape.
+// Domain, certificate paths and upstream are all validated before interpolation;
+// callers cannot inject directives or arbitrary upstream destinations.
+func BuildSchoolNginxConfig(domain, certFile, keyFile, upstream string) ([]byte, error) {
+	u, err := url.Parse(domain)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" || u.User != nil || strings.ContainsAny(domain, "\r\n{};") {
+		return nil, errors.New("invalid HTTPS school domain")
+	}
+	if !filepath.IsAbs(certFile) || !filepath.IsAbs(keyFile) || strings.Contains(certFile, "..") || strings.Contains(keyFile, "..") || strings.ContainsAny(certFile+keyFile, "\r\n;{}") {
+		return nil, errors.New("invalid certificate paths")
+	}
+	if !strings.HasPrefix(upstream, "educraft-school-") || strings.ContainsAny(upstream, "\r\n/\\;{}") {
+		return nil, errors.New("invalid school upstream")
+	}
+	return []byte(fmt.Sprintf("server {\n    listen 443 ssl;\n    server_name %s;\n    ssl_certificate %s;\n    ssl_certificate_key %s;\n    client_max_body_size 32m;\n    proxy_read_timeout 60s;\n    location / {\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-Proto https;\n        proxy_pass http://%s;\n    }\n}\n", u.Hostname(), certFile, keyFile, upstream)), nil
 }
 
 func (n *NginxProxy) Validate(ctx context.Context, config []byte) error {

@@ -10,9 +10,9 @@ import (
 )
 
 type Record struct {
-	Key, SchoolSlug, PlanHash, Nonce, State, DatabaseName, Username, Marker string
-	DatabaseCreated, UserCreated, GrantsComplete                            bool
-	CreatedAt, UpdatedAt                                                    time.Time
+	Key, SchoolSlug, PlanHash, Nonce, State, DatabaseName, Username, Marker, CredentialRef string
+	DatabaseCreated, UserCreated, GrantsComplete                                           bool
+	CreatedAt, UpdatedAt                                                                   time.Time
 }
 type store struct{ path string }
 
