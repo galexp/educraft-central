@@ -40,3 +40,10 @@ type CertificatePaths interface {
 type Health interface {
 	Check(context.Context, string) error
 }
+
+// CoexistencePreflight is a mandatory read-only gate for any future apply
+// wiring. It must complete before filesystem, database, Docker or proxy
+// mutations are attempted.
+type CoexistencePreflight interface {
+	Check(context.Context) error
+}

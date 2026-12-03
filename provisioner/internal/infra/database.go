@@ -49,10 +49,15 @@ func (m MySQLDatabase) PrepareDatabase(ctx context.Context, name, user string) (
 	if _, err = m.DB.ExecContext(ctx, "CREATE DATABASE "+db); err != nil {
 		return "", err
 	}
-	if _, err = m.DB.ExecContext(ctx, "CREATE USER IF NOT EXISTS "+usr+" IDENTIFIED BY ?", password); err != nil {
+	// MySQL does not accept placeholders for CREATE USER's IDENTIFIED BY
+	// clause. GenerateSecret uses a restricted URL-safe alphabet and this
+	// literal is never caller-controlled.
+	quotedPassword := "'" + strings.ReplaceAll(password, "'", "''") + "'"
+	if _, err = m.DB.ExecContext(ctx, "CREATE USER IF NOT EXISTS "+usr+"@'%' IDENTIFIED BY "+quotedPassword); err != nil {
 		return "", err
 	}
-	if _, err = m.DB.ExecContext(ctx, "GRANT ALL PRIVILEGES ON "+db+".* TO "+usr); err != nil {
+	const schoolPrivileges = "SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, TRIGGER, EVENT"
+	if _, err = m.DB.ExecContext(ctx, "GRANT "+schoolPrivileges+" ON "+db+".* TO "+usr+"@'%' "); err != nil {
 		return "", err
 	}
 	if _, err = m.DB.ExecContext(ctx, "FLUSH PRIVILEGES"); err != nil {

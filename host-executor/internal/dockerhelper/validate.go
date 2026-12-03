@@ -13,7 +13,7 @@ import (
 const maxJSONBytes = 128 << 10
 
 var approvedOperations = map[string]bool{
-	OperationValidate: true, OperationPrepare: true, OperationStart: true, OperationHealth: true, OperationRollback: true,
+	OperationValidate: true, OperationPrepare: true, OperationStart: true, OperationHealth: true, OperationRollback: true, MutationStop: true, MutationRecover: true,
 	MutationPrepareNetwork: true, MutationPrepareVolume: true, MutationCreateApp: true,
 	MutationCreateWeb: true, MutationStart: true,
 }
@@ -244,6 +244,31 @@ func CanonicalPlanHash(plan DockerDeploymentPlan) (string, error) {
 	}
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:]), nil
+}
+
+// PlanInput is the narrow Host Executor-to-Docker Helper translation boundary.
+// It contains only fields already validated by the Host Executor; callers
+// cannot supply Compose, Docker API payloads or arbitrary resource names.
+type PlanInput struct {
+	SchoolSlug, ProjectName, ProjectPrefix   string
+	AppImage, WebImage                       string
+	PrivateNetwork, RoutingNetwork, WebAlias string
+	DeploymentDir, ComposePath               string
+	MemoryMB, CPUs, PidsLimit                int
+}
+
+func PlanFromInput(in PlanInput) (DockerDeploymentPlan, error) {
+	p := DockerDeploymentPlan{
+		Version: 1, SchoolSlug: in.SchoolSlug, ProjectName: in.ProjectName,
+		ProjectPrefix: in.ProjectPrefix, AppImage: in.AppImage, WebImage: in.WebImage,
+		Network:       DockerNetworkPolicy{PrivateNetwork: in.PrivateNetwork, PrivateInternal: true, RoutingNetwork: in.RoutingNetwork, WebAlias: in.WebAlias},
+		Resources:     DockerResourcePolicy{MemoryMB: in.MemoryMB, CPUs: in.CPUs, PidsLimit: in.PidsLimit, MaxLogBytes: 1 << 20, OperationTimeoutSec: 120, NoNewPrivileges: true},
+		DeploymentDir: in.DeploymentDir, ComposePath: in.ComposePath,
+	}
+	p.Volumes = []DockerVolumePolicy{{Name: in.ProjectName + "_storage", Persistent: true}, {Name: in.ProjectName + "_bootstrap", Persistent: false}}
+	p.App = DockerContainerPolicy{Name: in.ProjectName + "-app", Service: "app", Image: in.AppImage, Networks: []string{in.PrivateNetwork}, Mounts: []DockerMount{{VolumeName: p.Volumes[0].Name, Target: "/var/www/html/storage"}, {VolumeName: p.Volumes[1].Name, Target: "/var/www/html/bootstrap-cache"}}, HealthCheck: DockerHealthCheck{Command: "php artisan about --only=environment >/dev/null", IntervalSeconds: 30, TimeoutSeconds: 5, Retries: 5}}
+	p.Web = DockerContainerPolicy{Name: in.ProjectName + "-web", Service: "web", Image: in.WebImage, Networks: []string{in.PrivateNetwork}, Aliases: []string{in.WebAlias}, HealthCheck: DockerHealthCheck{Command: "wget -qO- http://127.0.0.1/health >/dev/null", IntervalSeconds: 30, TimeoutSeconds: 5, Retries: 5}}
+	return p, nil
 }
 func DecodePlan(data []byte) (DockerDeploymentPlan, error) {
 	if len(data) > maxJSONBytes {

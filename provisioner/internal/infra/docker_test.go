@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type dockerRunner struct{ calls [][]string }
@@ -36,6 +37,9 @@ func TestComposeRejectsUnsafeSpecs(t *testing.T) {
 	web := "registry/web@sha256:" + strings.Repeat("b", 64)
 	spec := DeploymentSpec{ProjectName: "educraft-school-alpha", ProjectPrefix: "educraft-school-", AppImage: app, WebImage: web, PrivateNetwork: "educraft-school-alpha_private", RoutingNetwork: "educraft360-school-routing", WebAlias: "educraft-school-alpha-web", DeploymentRoot: dir, DeploymentDir: dir, ComposePath: filepath.Join(dir, "compose.yml"), StoragePath: filepath.Join(dir, "storage"), BootstrapPath: filepath.Join(dir, "bootstrap-cache"), Domain: "https://alpha.example.com", AppHealthCheck: "php artisan about --only=environment >/dev/null", WebHealthCheck: "wget -qO- http://127.0.0.1/health >/dev/null"}
 	compose, _ := RenderCompose(spec)
+	if strings.Contains(string(compose), "name: "+spec.RoutingNetwork) || strings.Contains(string(compose), "routing:") {
+		t.Fatal("school compose must not attach to a shared routing Docker network")
+	}
 	_ = os.WriteFile(spec.ComposePath, compose, 0600)
 	d := ComposeDocker{Runner: &dockerRunner{}, AllowedNetworks: []string{spec.PrivateNetwork, spec.RoutingNetwork}, AllowedImages: []string{app, web}, ApprovedRoutingNetwork: spec.RoutingNetwork}
 	if err := d.ReconcileCompose(context.Background(), DeploymentSpec{ProjectName: "other"}, []byte("safe")); err == nil {
@@ -106,5 +110,28 @@ func TestVerifyHealthyContainersRequiresExactlyOneRunningHealthyPerService(t *te
 	extra, _ := json.Marshal([]ContainerHealth{{Service: "app", State: "running", Health: "healthy"}, {Service: "web", State: "running", Health: "healthy"}, {Service: "worker", State: "running", Health: "healthy"}})
 	if err := VerifyHealthyContainers(extra, "app", "web"); err == nil {
 		t.Fatal("extra container accepted")
+	}
+}
+
+func TestReadSchoolEnvRejectsDuplicateAndUnapprovedEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env")
+	valid := "APP_KEY=k\nDB_DATABASE=d\nDB_USERNAME=u\nDB_PASSWORD=p\n"
+	if err := os.WriteFile(path, []byte(valid+"APP_KEY=duplicate\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSchoolEnv(path); err == nil {
+		t.Fatal("duplicate environment key accepted")
+	}
+	if err := os.WriteFile(path, []byte(valid+"SECRET_EXTRA=x\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSchoolEnv(path); err == nil {
+		t.Fatal("unapproved environment key accepted")
+	}
+}
+
+func TestHostExecutorDockerRequiresSignedBoundary(t *testing.T) {
+	if _, err := NewHostExecutorDocker(filepath.Join(t.TempDir(), "helper.sock"), nil, time.Second); err == nil {
+		t.Fatal("Host Executor Docker client accepted missing signer")
 	}
 }

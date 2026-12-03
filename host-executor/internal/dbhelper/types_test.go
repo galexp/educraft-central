@@ -12,6 +12,7 @@ func testConfig() Config {
 }
 func testRequest() Request {
 	r := Request{Version: 1, Nonce: "nonce-1", IdempotencyKey: "idem-1", ExpiresAt: time.Now().UTC().Add(time.Minute), AuthorizedOperation: "provision_school_database", SchoolSlug: "alpha-school", KeyID: "active"}
+	r.DeploymentPlanHash = strings.Repeat("a", 64)
 	r.PlanHash = PlanHash(r)
 	return r
 }

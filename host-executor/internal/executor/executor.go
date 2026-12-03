@@ -103,6 +103,14 @@ func (e *Executor) ensureStore() *operationStore {
 	return e.store
 }
 func (e *Executor) Recover() error { return e.ensureStore().Recover() }
+
+// RecordExecution binds the downstream Docker outcome to the Host Executor's
+// durable operation record. It is intentionally callable only inside this
+// trusted package boundary; callers cannot mark an operation successful
+// without first passing Validate.
+func (e *Executor) RecordExecution(idempotencyKey string, state OperationState, message string) error {
+	return e.ensureStore().Update(idempotencyKey, state, message)
+}
 func (e *Executor) admit(school string) (func(), error) {
 	e.admissionMu.Lock()
 	defer e.admissionMu.Unlock()

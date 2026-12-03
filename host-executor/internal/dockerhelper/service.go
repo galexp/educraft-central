@@ -61,6 +61,9 @@ func (s *Service) Handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("/v1/healthz", s.health)
 	m.HandleFunc("/v1/docker/validate", s.validate)
+	m.HandleFunc("/v1/docker/mutate", s.mutate)
+	m.HandleFunc("/v1/docker/inspect", s.mutate)
+	m.HandleFunc("/v1/docker/recover", s.recover)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cred, ok := auth.CredentialsFromContext(r.Context())
 		if !ok || !auth.AllowedWithPolicy(r.Context(), s.Config.AllowedUIDs, s.Config.AllowedGIDs, s.Config.PeerPolicy) {
@@ -133,6 +136,117 @@ func (s *Service) validate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeServiceJSON(w, 200, validationResponse{RequestID: env.Nonce, Valid: true, DryRun: true, State: rec.State, PlanHash: result.PlanHash, StableID: result.StableID})
+}
+
+func (s *Service) mutate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeServiceJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	if s.Config.MutationExecutor == nil {
+		writeServiceJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Docker mutations are disabled"})
+		return
+	}
+	var env DockerOperationEnvelope
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&env); err != nil {
+		writeServiceJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request"})
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeServiceJSON(w, http.StatusBadRequest, map[string]any{"error": "trailing JSON"})
+		return
+	}
+	if env.AuthorizedOperation == OperationValidate {
+		writeServiceJSON(w, http.StatusBadRequest, map[string]any{"error": "operation is not a mutation"})
+		return
+	}
+	if !operationAllowedOnRoute(r.URL.Path, env.AuthorizedOperation) {
+		writeServiceJSON(w, http.StatusBadRequest, map[string]any{"error": "operation is not allowed on this endpoint"})
+		return
+	}
+	result, err := VerifyEnvelope(env, s.Config.Policy, time.Now().UTC())
+	if err != nil {
+		s.failAudit(w, env.Nonce, "rejected", "authorization_failed")
+		return
+	}
+	unlock, err := s.state.lockSchool(env.Plan.SchoolSlug)
+	if err != nil {
+		writeServiceJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "school busy"})
+		return
+	}
+	defer unlock()
+	rec, replay, err := s.state.begin(env, result)
+	if err != nil {
+		if auditErr := s.audit.write(env.Nonce, "mutation_replay_rejected", env.AuthorizedOperation, env.Plan.SchoolSlug, env.PlanHash, "state_conflict"); auditErr != nil {
+			writeServiceJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "audit unavailable"})
+			return
+		}
+		writeServiceJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
+	if replay {
+		if err := s.audit.write(env.Nonce, "mutation_idempotent", env.AuthorizedOperation, env.Plan.SchoolSlug, env.PlanHash, ""); err != nil {
+			writeServiceJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "audit unavailable"})
+			return
+		}
+		writeServiceJSON(w, http.StatusOK, MutationExecutionResult{State: rec.State, Ready: rec.State == "ready"})
+		return
+	}
+	if err := s.audit.write(env.Nonce, "mutation_authorized", env.AuthorizedOperation, env.Plan.SchoolSlug, env.PlanHash, ""); err != nil {
+		writeServiceJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "audit unavailable"})
+		return
+	}
+	execution, err := s.Config.MutationExecutor.Execute(r.Context(), env, result)
+	if err != nil {
+		_ = s.state.update(rec.Key, "recovery_required")
+		if auditErr := s.audit.write(env.Nonce, "mutation_failed", env.AuthorizedOperation, env.Plan.SchoolSlug, env.PlanHash, "execution_failed"); auditErr != nil {
+			writeServiceJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "audit unavailable"})
+			return
+		}
+		writeServiceJSON(w, http.StatusConflict, map[string]any{"error": "Docker operation failed; recovery required"})
+		return
+	}
+	if execution.State == "" {
+		writeServiceJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Docker operation returned no lifecycle state"})
+		return
+	}
+	if err := s.state.update(rec.Key, execution.State); err != nil {
+		writeServiceJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "operation state persistence failed"})
+		return
+	}
+	if err := s.audit.write(env.Nonce, "mutation_completed", env.AuthorizedOperation, env.Plan.SchoolSlug, env.PlanHash, execution.State); err != nil {
+		_ = s.state.update(rec.Key, "recovery_required")
+		writeServiceJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "audit unavailable"})
+		return
+	}
+	writeServiceJSON(w, http.StatusOK, execution)
+}
+
+func operationAllowedOnRoute(path, operation string) bool {
+	switch path {
+	case "/v1/docker/inspect":
+		return operation == OperationHealth
+	case "/v1/docker/recover":
+		return operation == MutationRecover
+	case "/v1/docker/mutate":
+		return operation == MutationPrepareNetwork || operation == MutationPrepareVolume || operation == MutationCreateApp || operation == MutationCreateWeb || operation == MutationStart || operation == MutationStop
+	default:
+		return false
+	}
+}
+
+func (s *Service) recover(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeServiceJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	// Recovery uses the same signed mutation path; callers must supply a
+	// recover operation envelope and the injected executor remains the only code
+	// allowed to touch the daemon.
+	s.mutate(w, r)
 }
 
 type validationResponse struct {

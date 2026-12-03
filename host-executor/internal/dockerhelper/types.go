@@ -10,6 +10,8 @@ const (
 	OperationStart    = "start_school_deployment"
 	OperationHealth   = "inspect_school_deployment"
 	OperationRollback = "rollback_school_deployment"
+	MutationStop      = "stop_school_containers"
+	MutationRecover   = "recover_school_deployment"
 )
 
 type DockerDeploymentPlan struct {

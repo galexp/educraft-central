@@ -23,6 +23,8 @@ type Server struct {
 	Config   config.Config
 	Executor *executor.Executor
 	audit    *auditLogger
+	docker   *dockerForwarder
+	database *databaseForwarder
 }
 
 func New(c config.Config) (*Server, error) {
@@ -38,7 +40,24 @@ func New(c config.Config) (*Server, error) {
 		_ = a.file.Close()
 		return nil, fmt.Errorf("recover operation state: %w", err)
 	}
-	return &Server{Config: c, Executor: ex, audit: a}, nil
+	s := &Server{Config: c, Executor: ex, audit: a}
+	if c.DockerHelperSocket != "" || c.DockerSigningKey != "" || c.DockerSigningKeyID != "" {
+		f, ferr := newDockerForwarder(c)
+		if ferr != nil {
+			_ = a.file.Close()
+			return nil, ferr
+		}
+		s.docker = f
+	}
+	if c.DBHelperSocket != "" || c.DBSigningKey != "" || c.DBSigningKeyID != "" {
+		f, ferr := newDatabaseForwarder(c)
+		if ferr != nil {
+			_ = a.file.Close()
+			return nil, ferr
+		}
+		s.database = f
+	}
+	return s, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -46,6 +65,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/healthz", s.health)
 	mux.HandleFunc("/v1/deployments/validate", s.validate)
 	mux.HandleFunc("/v1/operations/validate", s.validateEnvelope)
+	mux.HandleFunc("/v1/docker/execute", s.dockerExecute)
+	mux.HandleFunc("/v1/database/execute", s.databaseExecute)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := r.Header.Get("X-Request-ID")
 		if !boundedIdentifier(requestID) {

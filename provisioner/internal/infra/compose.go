@@ -27,8 +27,7 @@ const ComposeTemplate = `services:
     image: {{.WebImage}}
     restart: unless-stopped
     networks:
-      private: {}
-      routing:
+      private:
         aliases: [{{.WebAlias}}]
     expose: ["80"]
     security_opt: [no-new-privileges:true]
@@ -43,9 +42,6 @@ networks:
   private:
     name: {{.PrivateNetwork}}
     internal: true
-  routing:
-    name: {{.RoutingNetwork}}
-    external: true
 `
 
 func RenderCompose(s DeploymentSpec) ([]byte, error) {

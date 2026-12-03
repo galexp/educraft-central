@@ -24,6 +24,13 @@ type Config struct {
 	StatePath               string
 	OperationSigningKey     string
 	OperationSigningKeyID   string
+	DockerHelperSocket      string
+	DockerSigningKey        string
+	DockerSigningKeyID      string
+	AuthorizedProjects      map[string]bool
+	DBHelperSocket          string
+	DBSigningKey            string
+	DBSigningKeyID          string
 	MaxRequestsPerMinute    int
 	MaxConcurrentOperations int
 }
@@ -40,10 +47,14 @@ func Load() (Config, error) {
 		AuditLogPath:   strings.TrimSpace(os.Getenv("HOST_EXECUTOR_AUDIT_LOG")),
 		ServiceUser:    strings.TrimSpace(os.Getenv("HOST_EXECUTOR_SERVICE_USER")),
 		PeerPolicy:     strings.TrimSpace(os.Getenv("HOST_EXECUTOR_PEER_POLICY")),
-		StatePath:      strings.TrimSpace(os.Getenv("HOST_EXECUTOR_STATE_PATH")), OperationSigningKey: os.Getenv("HOST_EXECUTOR_OPERATION_SIGNING_KEY"), OperationSigningKeyID: strings.TrimSpace(os.Getenv("HOST_EXECUTOR_OPERATION_SIGNING_KEY_ID")), MaxRequestsPerMinute: 60, MaxConcurrentOperations: 4,
-		MaxMemoryMB: 2048,
-		MaxCPUs:     4,
+		StatePath:      strings.TrimSpace(os.Getenv("HOST_EXECUTOR_STATE_PATH")), OperationSigningKey: os.Getenv("HOST_EXECUTOR_OPERATION_SIGNING_KEY"), OperationSigningKeyID: strings.TrimSpace(os.Getenv("HOST_EXECUTOR_OPERATION_SIGNING_KEY_ID")), DockerHelperSocket: strings.TrimSpace(os.Getenv("HOST_EXECUTOR_DOCKER_HELPER_SOCKET")), DockerSigningKey: os.Getenv("HOST_EXECUTOR_DOCKER_SIGNING_KEY"), DockerSigningKeyID: strings.TrimSpace(os.Getenv("HOST_EXECUTOR_DOCKER_SIGNING_KEY_ID")), MaxRequestsPerMinute: 60, MaxConcurrentOperations: 4,
+		AuthorizedProjects: parseSet(os.Getenv("HOST_EXECUTOR_AUTHORIZED_PROJECTS")),
+		MaxMemoryMB:        2048,
+		MaxCPUs:            4,
 	}
+	c.DBHelperSocket = strings.TrimSpace(os.Getenv("HOST_EXECUTOR_DB_HELPER_SOCKET"))
+	c.DBSigningKey = os.Getenv("HOST_EXECUTOR_DB_SIGNING_KEY")
+	c.DBSigningKeyID = strings.TrimSpace(os.Getenv("HOST_EXECUTOR_DB_SIGNING_KEY_ID"))
 	if c.PeerPolicy == "" {
 		c.PeerPolicy = "all"
 	}

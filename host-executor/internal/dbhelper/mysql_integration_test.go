@@ -31,7 +31,7 @@ func TestMySQL8DisposableProvisioning(t *testing.T) {
 	}
 	slug := "ci-" + strings.ToLower(time.Now().UTC().Format("150405.000000"))
 	slug = strings.ReplaceAll(slug, ".", "")
-	r := Request{Version: 1, Nonce: "integration-nonce", IdempotencyKey: "integration-idem", ExpiresAt: time.Now().UTC().Add(time.Minute), AuthorizedOperation: "provision_school_database", SchoolSlug: slug, KeyID: "active"}
+	r := Request{Version: 1, Nonce: "integration-nonce", IdempotencyKey: "integration-idem", ExpiresAt: time.Now().UTC().Add(time.Minute), AuthorizedOperation: "provision_school_database", SchoolSlug: slug, DeploymentPlanHash: strings.Repeat("a", 64), KeyID: "active"}
 	h := &testHandoff{}
 	rec := &Record{SchoolSlug: slug, PlanHash: PlanHash(r), Nonce: r.Nonce}
 	if e = provision(context.Background(), db, r, rec, h, nil); e != nil {
@@ -113,7 +113,7 @@ func TestMySQL8DisposableProvisioning(t *testing.T) {
 	// recreated for every job.
 	slug2 := "ci-two-" + strings.ToLower(time.Now().UTC().Format("150405.000000"))
 	slug2 = strings.ReplaceAll(slug2, ".", "")
-	r2 := Request{Version: 1, Nonce: "integration-nonce-two", IdempotencyKey: "integration-idem-two", ExpiresAt: time.Now().UTC().Add(time.Minute), AuthorizedOperation: "provision_school_database", SchoolSlug: slug2, KeyID: "active"}
+	r2 := Request{Version: 1, Nonce: "integration-nonce-two", IdempotencyKey: "integration-idem-two", ExpiresAt: time.Now().UTC().Add(time.Minute), AuthorizedOperation: "provision_school_database", SchoolSlug: slug2, DeploymentPlanHash: strings.Repeat("b", 64), KeyID: "active"}
 	h2 := &testHandoff{}
 	rec2 := &Record{SchoolSlug: slug2, PlanHash: PlanHash(r2), Nonce: r2.Nonce}
 	if e = provision(context.Background(), db, r2, rec2, h2, nil); e != nil {

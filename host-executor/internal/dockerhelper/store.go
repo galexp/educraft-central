@@ -130,3 +130,16 @@ func (s *operationStore) begin(e DockerOperationEnvelope, result DockerValidatio
 	})
 	return existing, replay, err
 }
+
+func (s *operationStore) update(key, state string) error {
+	return s.with(func(rows *[]operationRecord) error {
+		for i := range *rows {
+			if (*rows)[i].Key == key {
+				(*rows)[i].State = state
+				(*rows)[i].UpdatedAt = time.Now().UTC()
+				return nil
+			}
+		}
+		return fmt.Errorf("operation record not found")
+	})
+}

@@ -29,6 +29,7 @@ type Request struct {
 	ExpiresAt           time.Time `json:"expires_at"`
 	AuthorizedOperation string    `json:"authorized_operation"`
 	PlanHash            string    `json:"plan_hash"`
+	DeploymentPlanHash  string    `json:"deployment_plan_hash,omitempty"`
 	SchoolSlug          string    `json:"school_slug"`
 	Signature           string    `json:"signature"`
 	KeyID               string    `json:"key_id"`
@@ -43,6 +44,7 @@ func (r Request) MarshalJSON() ([]byte, error) {
 		ExpiresAt           time.Time `json:"expires_at"`
 		AuthorizedOperation string    `json:"authorized_operation"`
 		PlanHash            string    `json:"plan_hash"`
+		DeploymentPlanHash  string    `json:"deployment_plan_hash,omitempty"`
 		SchoolSlug          string    `json:"school_slug"`
 		Signature           string    `json:"signature"`
 		KeyID               string    `json:"key_id"`
@@ -65,7 +67,7 @@ func (r *Request) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &w); err != nil {
 		return err
 	}
-	*r = Request{w.Version, w.Nonce, w.IdempotencyKey, w.ExpiresAt, w.AuthorizedOperation, w.PlanHash, w.SchoolSlug, w.Signature, w.KeyID}
+	*r = Request{Version: w.Version, Nonce: w.Nonce, IdempotencyKey: w.IdempotencyKey, ExpiresAt: w.ExpiresAt, AuthorizedOperation: w.AuthorizedOperation, PlanHash: w.PlanHash, DeploymentPlanHash: w.DeploymentPlanHash, SchoolSlug: w.SchoolSlug, Signature: w.Signature, KeyID: w.KeyID}
 	return nil
 }
 
@@ -113,6 +115,9 @@ func Verify(r Request, c Config) error {
 	}
 	if r.PlanHash != PlanHash(r) {
 		return fmt.Errorf("plan hash mismatch")
+	}
+	if r.DeploymentPlanHash == "" || len(r.DeploymentPlanHash) != 64 {
+		return fmt.Errorf("deployment plan binding is required")
 	}
 	b, _ := signingBytes(r)
 	m := hmac.New(sha256.New, []byte(c.SigningKey))

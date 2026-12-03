@@ -1,12 +1,25 @@
 package dockerhelper
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// MutationExecutor is intentionally injected by the restricted Docker helper
+// process. A nil executor keeps the service validation-only and fail-closed.
+type MutationExecutor interface {
+	Execute(context.Context, DockerOperationEnvelope, DockerValidationResult) (MutationExecutionResult, error)
+}
+
+type MutationExecutionResult struct {
+	State string `json:"state"`
+	Ready bool   `json:"ready"`
+}
 
 // ServiceConfig contains only the policy and local-service settings needed by
 // the read-only helper. It intentionally has no Docker endpoint or socket.
@@ -16,6 +29,7 @@ type ServiceConfig struct {
 	PeerPolicy                                    string
 	MaxConcurrent, MaxPerMinute                   int
 	Policy                                        Policy
+	MutationExecutor                              MutationExecutor
 }
 
 func LoadServiceConfig() (ServiceConfig, error) {
@@ -60,7 +74,50 @@ func LoadServiceConfig() (ServiceConfig, error) {
 	if c.Policy.SigningKeyID == "" {
 		c.Policy.SigningKeyID = "active"
 	}
+	// Mutation wiring is deliberately opt-in. Enabling it requires a pinned
+	// rootless daemon and independently collected evidence; an environment flag
+	// alone can never enable Docker access.
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("DOCKER_HELPER_APPLY_ENABLED")), "true") {
+		socket := strings.TrimSpace(os.Getenv("DOCKER_HELPER_DOCKER_SOCKET"))
+		daemonID := strings.TrimSpace(os.Getenv("DOCKER_HELPER_DAEMON_ID"))
+		evidencePath := strings.TrimSpace(os.Getenv("DOCKER_HELPER_EVIDENCE_CONFIG"))
+		if socket == "" || daemonID == "" || evidencePath == "" {
+			return c, fmt.Errorf("Docker mutation requires pinned daemon and evidence configuration")
+		}
+		data, readErr := os.ReadFile(evidencePath)
+		if readErr != nil {
+			return c, fmt.Errorf("Docker evidence configuration unavailable: %w", readErr)
+		}
+		evidence, decodeErr := DecodeRootlessEvidenceConfig(data)
+		if decodeErr != nil {
+			return c, fmt.Errorf("Docker evidence configuration invalid: %w", decodeErr)
+		}
+		c.MutationExecutor, err = NewEngineMutationExecutor(EngineMutationConfig{
+			SocketPath: socket, ExpectedDaemonID: daemonID, Timeout: 20 * time.Second,
+			Environment: fileRootlessVerifier{config: evidence},
+		})
+		if err != nil {
+			return c, fmt.Errorf("Docker mutation executor unavailable: %w", err)
+		}
+	}
 	return c, c.Validate()
+}
+
+// fileRootlessVerifier is a read-only evidence gate. It never starts Docker
+// and deliberately requires every Level 2 check to pass before mutations.
+type fileRootlessVerifier struct{ config RootlessEvidenceConfig }
+
+func (v fileRootlessVerifier) Verify(ctx context.Context) error {
+	report := RunRootlessEvidence(ctx, v.config)
+	if !report.Ready {
+		return fmt.Errorf("independent rootless evidence is not ready")
+	}
+	for _, check := range report.Checks {
+		if check.Status != "passed" {
+			return fmt.Errorf("rootless evidence check %s is %s", check.Name, check.Status)
+		}
+	}
+	return nil
 }
 
 func (c ServiceConfig) Validate() error {

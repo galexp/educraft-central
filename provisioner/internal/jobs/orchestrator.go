@@ -22,6 +22,7 @@ type AdapterSet struct {
 	Proxy        infra.Proxy
 	Certificates infra.Certificates
 	Health       infra.Health
+	Preflight    infra.CoexistencePreflight
 }
 type Orchestrator struct {
 	Central  *central.Client
@@ -74,7 +75,7 @@ func (o *Orchestrator) Execute(ctx context.Context, job *central.Job, plan provi
 			}
 		}
 	}()
-	if o.Adapters.Filesystem == nil || o.Adapters.Database == nil || o.Adapters.Docker == nil || o.Adapters.Proxy == nil || o.Adapters.Certificates == nil || o.Adapters.Health == nil {
+	if o.Adapters.Filesystem == nil || o.Adapters.Database == nil || o.Adapters.Docker == nil || o.Adapters.Proxy == nil || o.Adapters.Certificates == nil || o.Adapters.Health == nil || o.Adapters.Preflight == nil {
 		return fmt.Errorf("all infrastructure adapters must be configured")
 	}
 	strictDocker, ok := o.Adapters.Docker.(infra.StrictDocker)
@@ -83,6 +84,9 @@ func (o *Orchestrator) Execute(ctx context.Context, job *central.Job, plan provi
 	}
 	if err := strictDocker.ValidateSpec(plan.Spec); err != nil {
 		return err
+	}
+	if err := o.Adapters.Preflight.Check(workCtx); err != nil {
+		return fmt.Errorf("production coexistence preflight failed: %w", err)
 	}
 	checkpoint := func(step, msg string) error {
 		select {
