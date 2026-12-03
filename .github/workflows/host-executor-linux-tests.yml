@@ -71,6 +71,8 @@ jobs:
         run: go test ./internal/dockerhelper -run 'TestRootlessEnvironment' -count=1 -v
       - name: Run Stage 4C.2B Linux path observation tests
         run: go test ./internal/dockerhelper -run 'TestObserveRootlessPaths' -count=1 -v
+      - name: Run Stage 4C.2B Level 2A fail-closed harness tests
+        run: go test ./internal/dockerhelper -run 'Test(RootlessEnvironment|RootlessEvidence|ProcIDs)' -count=1 -v
       - name: Configure disposable restricted MySQL account
         run: |
           sudo apt-get update

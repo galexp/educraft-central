@@ -1,0 +1,17 @@
+{
+  "marker_path": "/etc/educraft360-level2/disposable-vm.marker",
+  "marker_value": "educraft360-disposable-rootless-vm-v1",
+  "daemon_pid_file": "/run/user/2901/educraft360-level2/dockerd.pid",
+  "expected_daemon_command": "dockerd-rootless",
+  "require_namespace_separation": true,
+  "spec": {
+    "socket_path": "/run/user/2901/educraft360-level2/docker.sock",
+    "data_root": "/var/tmp/educraft360-level2/data",
+    "runtime_dir": "/run/user/2901/educraft360-level2",
+    "service_uid": 2901,
+    "service_gid": 2901,
+    "expected_daemon_id": "PIN_AFTER_BOOTSTRAP",
+    "production_sockets": ["/var/run/docker.sock", "/run/docker.sock"],
+    "production_roots": ["/var/lib/docker", "/srv/educraft360", "/home/galexp"]
+  }
+}

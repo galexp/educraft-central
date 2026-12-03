@@ -461,3 +461,8 @@ fail, rather than skip or fall back, when it cannot establish the dedicated
 socket, rootless service identity, separate data-root/runtime directory,
 namespace isolation, firewall policy and pinned daemon identity. It must use a
 temporary root and clean only resources carrying complete CI ownership labels.
+
+The reproducible Level 2A VM bootstrap, read-only evidence collector and
+machine-readable readiness report are specified in
+`PHASE_2B_STAGE4C2B_LEVEL2A.md`. That harness is intentionally separate from
+the mutation adapter and does not authorize Level 3.

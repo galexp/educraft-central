@@ -12,14 +12,14 @@ import (
 // intentionally separate from Docker API configuration and has no mutation
 // or daemon-start capability.
 type RootlessEnvironmentSpec struct {
-	SocketPath        string
-	DataRoot          string
-	RuntimeDir        string
-	ServiceUID        uint32
-	ServiceGID        uint32
-	ExpectedDaemonID  string
-	ProductionSockets []string
-	ProductionRoots   []string
+	SocketPath        string   `json:"socket_path"`
+	DataRoot          string   `json:"data_root"`
+	RuntimeDir        string   `json:"runtime_dir"`
+	ServiceUID        uint32   `json:"service_uid"`
+	ServiceGID        uint32   `json:"service_gid"`
+	ExpectedDaemonID  string   `json:"expected_daemon_id"`
+	ProductionSockets []string `json:"production_sockets"`
+	ProductionRoots   []string `json:"production_roots"`
 }
 
 type RootlessEnvironmentObservation struct {

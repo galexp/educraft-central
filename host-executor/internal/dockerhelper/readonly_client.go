@@ -110,6 +110,30 @@ func NewReadOnlyDockerClient(cfg ReadOnlyDockerConfig) (ReadOnlyDockerClient, er
 	return &readOnlyDockerClient{cfg: cfg, http: &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
+// VerifyReadOnlyDaemonIdentity is the narrowly scoped identity probe used by
+// the disposable Level 2 harness. It permits only /_ping, /version and /info;
+// it does not expose a generic Docker request path or a mutation operation.
+func VerifyReadOnlyDaemonIdentity(ctx context.Context, cfg ReadOnlyDockerConfig) (DockerDaemonIdentity, error) {
+	if cfg.SocketPath == "" || !filepath.IsAbs(cfg.SocketPath) || cfg.ExpectedDaemonID == "" || !safeMeta(cfg.ExpectedDaemonID) {
+		return DockerDaemonIdentity{}, fmt.Errorf("explicit daemon identity probe configuration is required")
+	}
+	if cfg.RequestTimeout < 0 || cfg.RequestTimeout > 30*time.Second {
+		return DockerDaemonIdentity{}, fmt.Errorf("invalid Docker request timeout")
+	}
+	if err := verifyDockerSocket(cfg.SocketPath); err != nil {
+		return DockerDaemonIdentity{}, err
+	}
+	timeout := cfg.RequestTimeout
+	if timeout <= 0 {
+		timeout = defaultDockerTimeout
+	}
+	tr := &http.Transport{DisableKeepAlives: true, Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, "unix", cfg.SocketPath)
+	}}
+	c := &readOnlyDockerClient{cfg: cfg, http: &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return c.VerifyDaemon(ctx)
+}
+
 func validateReadOnlyDockerConfig(c ReadOnlyDockerConfig) error {
 	if c.SocketPath == "" || !filepath.IsAbs(c.SocketPath) {
 		return fmt.Errorf("absolute Docker Unix socket is required")

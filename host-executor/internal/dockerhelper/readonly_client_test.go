@@ -76,6 +76,10 @@ func TestReadOnlyDockerClientVerifiesIdentityAndInspectsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	identityProbe, err := VerifyReadOnlyDaemonIdentity(context.Background(), ReadOnlyDockerConfig{SocketPath: socket, ExpectedDaemonID: "daemon-test", RequestTimeout: time.Second})
+	if err != nil || identityProbe.ID != "daemon-test" || !identityProbe.Rootless {
+		t.Fatalf("identity-only probe: %+v %v", identityProbe, err)
+	}
 	identity, err := client.VerifyDaemon(context.Background())
 	if err != nil || identity.ID != "daemon-test" || !identity.Rootless {
 		t.Fatalf("identity: %+v %v", identity, err)
