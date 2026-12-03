@@ -73,6 +73,14 @@ jobs:
         run: go test ./internal/dockerhelper -run 'TestObserveRootlessPaths' -count=1 -v
       - name: Run Stage 4C.2B Level 2A fail-closed harness tests
         run: go test ./internal/dockerhelper -run 'Test(RootlessEnvironment|RootlessEvidence|ProcIDs)' -count=1 -v
+      - name: Run Stage 5B.1 connectivity contract tests
+        run: go test ./internal/connectivity -count=1 -v
+      - name: Run Stage 5B.1 connectivity race tests
+        run: go test -race ./internal/connectivity -count=1 -v
+      - name: Run Stage 5B.1B durable connectivity simulation tests
+        run: go test ./internal/connectivity -run 'TestDurableSimulation' -count=1 -v
+      - name: Run Stage 5B.1B durable connectivity race tests
+        run: go test -race ./internal/connectivity -run 'TestDurableSimulation' -count=1 -v
       - name: Configure disposable restricted MySQL account
         run: |
           sudo apt-get update
