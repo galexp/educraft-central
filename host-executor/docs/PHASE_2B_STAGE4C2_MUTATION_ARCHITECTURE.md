@@ -389,9 +389,75 @@ models conflicts, idempotent retries, per-instance serialization, partial
 failure and recovery-required states; it never imports or invokes the
 read-only Docker client and never opens a Docker socket.
 
-Persistent volume ownership is stable across operation nonces only when school,
-project, resource kind/name, plan hash and persistence metadata all match.
-Disposable resources remain bound to their creating operation nonce. Simulated
-rollback removes no persistent volume. Signed simulation requests reuse the
-Docker-specific envelope validator and are not exposed through the Stage 4B
-HTTP service.
+Persistent volume ownership is stable across operation nonces and plan-hash
+changes when school, project, resource kind/name and persistence metadata match;
+plan changes still require an explicit migration decision before contents are
+changed. Disposable resources remain bound to their creating operation nonce.
+Simulated rollback removes no persistent volume. Signed simulation requests
+reuse the Docker-specific envelope validator and are not exposed through the
+Stage 4B HTTP service.
+
+## 16. Stage 4C.2B rootless environment verification
+
+The repository includes a fail-closed `RootlessEnvironmentSpec` verifier and
+disposable fixture tests, but it does not start or connect to a Docker daemon.
+The verifier checks an explicitly configured socket, data root, runtime
+directory, non-root service UID, pinned daemon ID, rootless metadata, socket
+ownership/mode, canonical path separation and empty ambient Docker
+configuration. Production socket aliases, overlapping production roots,
+symlinked sockets, unexpected privileges and missing identity are rejected.
+
+The Ubuntu CI step runs these deterministic checks. It is not evidence that a
+rootless daemon can safely run on the VPS. A future isolated-daemon job must
+create a temporary rootless service identity, data root, runtime directory,
+network namespace and Unix socket; fail if it cannot pin and verify those
+values; and never fall back to the runner's default Docker daemon. Real
+mutation testing remains blocked until that job and independent OS/firewall
+inspection pass.
+
+## 17. Stage 4C.2B final verification boundary
+
+The rootless verifier has three deliberately different evidence classes:
+
+1. `RootlessEnvironmentSpec` is operator- or harness-supplied configuration and
+   remains untrusted until validation succeeds. It requires an absolute,
+   explicitly selected Unix socket, separate data/runtime roots, non-root
+   service UID and GID, and a pinned daemon identity.
+2. `RootlessEnvironmentObservation` is evidence collected by the verifier (or
+   a test fixture). It covers socket type, `lstat` ownership/mode, canonical
+   paths, existence, rootless identity, privilege state and namespace evidence.
+   Fixture observations exercise rejection logic; they cannot prove isolation
+   on a real host.
+3. A future authenticated Docker probe may independently verify daemon identity
+   and read-only API behavior. This verifier does not perform that probe and
+   never opens a Docker socket.
+
+The verifier rejects root UID/GID, mismatched socket UID/GID, group/world socket
+permissions, symlink sockets, canonical socket aliases, production socket or
+data-root overlap, ambient `DOCKER_HOST`/`DOCKER_CONTEXT`, missing roots,
+missing namespace evidence and privileged-access observations. It requires the
+canonical socket to equal the configured path; a safe-looking alternate socket
+is not accepted. These path checks do not defeat a later filesystem replacement
+race. A production executor must retain descriptor-relative/openat-style
+protections and revalidate the descriptor at connection time.
+
+Rootless networking (slirp4netns/pasta), network namespaces, firewall policy,
+subordinate UID/GID mappings, systemd sandboxing and mount isolation remain
+runner/operator properties. Directory names, daemon IDs and fixture booleans do
+not establish them. The normal GitHub runner daemon is never an acceptable
+fallback, and the workflow's `TestRootlessEnvironment` step is deterministic
+contract coverage only.
+
+### Readiness levels
+
+| Level | Meaning | Current status |
+|---|---|---|
+| 1 — Contract verified | Pure validation and adversarial fixture tests pass; no daemon is contacted. | **Achieved locally/CI** |
+| 2 — Real environment verified | A dedicated non-root rootless daemon on an isolated disposable Ubuntu runner has its socket, UID/GID, data/runtime roots, daemon identity, privileges, namespaces and network policy independently observed. | **Not achieved; requires dedicated runner** |
+| 3 — Disposable mutations authorized | A separately reviewed typed mutation adapter passes ownership, isolation, recovery and cleanup tests against that verified daemon. | **Blocked** |
+
+Level 1 must never be reported as Level 2 or Level 3. A real-runner job must
+fail, rather than skip or fall back, when it cannot establish the dedicated
+socket, rootless service identity, separate data-root/runtime directory,
+namespace isolation, firewall policy and pinned daemon identity. It must use a
+temporary root and clean only resources carrying complete CI ownership labels.
