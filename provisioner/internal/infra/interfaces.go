@@ -43,6 +43,15 @@ type CertificatePaths interface {
 	Certificates
 	Paths(string) (certFile string, keyFile string, err error)
 }
+
+// CertificateVerifier performs certificate checks in the privileged host context.
+// The provisioner may run in a container where host certificate files do not
+// exist. Verification must include chain/key readability and domain identity.
+type CertificateVerifier interface {
+	CertificatePaths
+	Verify(context.Context, string, string, string) error
+}
+
 type Health interface {
 	Check(context.Context, string) error
 }

@@ -17,6 +17,12 @@ func ValidateLetsEncryptPaths(root, domain string) (string, string, error) {
 		return "", "", fmt.Errorf("invalid certificate domain")
 	}
 
+	for _, label := range strings.Split(domain, ".") {
+		if len(label) > 63 {
+			return "", "", fmt.Errorf("certificate domain label too long")
+		}
+	}
+
 	root = filepath.Clean(root)
 	if !filepath.IsAbs(root) {
 		return "", "", fmt.Errorf("certificate root must be absolute")
@@ -30,7 +36,12 @@ func ValidateLetsEncryptPaths(root, domain string) (string, string, error) {
 			return "", "", fmt.Errorf("certificate file unavailable: %w", err)
 		}
 
-		archiveDir := filepath.Join(root, "archive", domain)
+		archiveDir, err := filepath.EvalSymlinks(
+			filepath.Join(root, "archive", domain),
+		)
+		if err != nil {
+			return "", "", fmt.Errorf("certificate archive unavailable: %w", err)
+		}
 		rel, err := filepath.Rel(archiveDir, resolved)
 		if err != nil || rel == "." || rel == ".." ||
 			strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

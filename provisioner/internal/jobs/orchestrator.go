@@ -158,25 +158,25 @@ func (o *Orchestrator) Execute(ctx context.Context, job *central.Job, plan provi
 	if err = checkpoint("containers_started", "containers started"); err != nil {
 		return err
 	}
-	certs, ok := o.Adapters.Certificates.(infra.CertificatePaths)
+	certs, ok := o.Adapters.Certificates.(infra.CertificateVerifier)
 	if !ok {
-		return fmt.Errorf("certificate adapter must provide certificate paths before HTTPS activation")
+		return fmt.Errorf("certificate adapter must provide host-side certificate verification before HTTPS activation")
 	}
-	if err = o.Adapters.Certificates.Ensure(workCtx, plan.Domain); err != nil {
+	if err = certs.Ensure(workCtx, plan.Domain); err != nil {
 		return err
 	}
 	certFile, keyFile, err := certs.Paths(plan.Domain)
 	if err != nil {
 		return err
 	}
-	if !filepath.IsAbs(certFile) || !filepath.IsAbs(keyFile) || strings.Contains(certFile, "..") || strings.Contains(keyFile, "..") {
-		return fmt.Errorf("certificate adapter returned unsafe paths")
+	// Never accept arbitrary filesystem paths from a remote certificate adapter.
+	// The Nginx container sees the fixed LetsEncrypt mount at this location.
+	base := filepath.Join("/etc/letsencrypt/live", plan.Domain)
+	if certFile != filepath.Join(base, "fullchain.pem") || keyFile != filepath.Join(base, "privkey.pem") {
+		return fmt.Errorf("certificate adapter returned unexpected nginx certificate paths")
 	}
-	for _, path := range []string{certFile, keyFile} {
-		info, statErr := os.Lstat(path)
-		if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return fmt.Errorf("certificate adapter returned unavailable certificate file")
-		}
+	if err = certs.Verify(workCtx, plan.Domain, certFile, keyFile); err != nil {
+		return fmt.Errorf("host-side certificate verification failed: %w", err)
 	}
 	proxyConfig, err := infra.BuildSchoolNginxConfig(plan.Domain, certFile, keyFile, plan.WebAlias)
 	if err != nil {
