@@ -20,11 +20,12 @@ import (
 )
 
 type Server struct {
-	Config   config.Config
-	Executor *executor.Executor
-	audit    *auditLogger
-	docker   *dockerForwarder
-	database *databaseForwarder
+	Config      config.Config
+	Executor    *executor.Executor
+	audit       *auditLogger
+	docker      *dockerForwarder
+	database    *databaseForwarder
+	certificate *certificateForwarder
 }
 
 func New(c config.Config) (*Server, error) {
@@ -57,6 +58,14 @@ func New(c config.Config) (*Server, error) {
 		}
 		s.database = f
 	}
+	if c.CertificateHelperSocket != "" || c.CertificateSigningKey != "" || c.CertificateSigningKeyID != "" {
+		f, ferr := newCertificateForwarder(c)
+		if ferr != nil {
+			_ = a.file.Close()
+			return nil, ferr
+		}
+		s.certificate = f
+	}
 	return s, nil
 }
 
@@ -67,6 +76,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/operations/validate", s.validateEnvelope)
 	mux.HandleFunc("/v1/docker/execute", s.dockerExecute)
 	mux.HandleFunc("/v1/database/execute", s.databaseExecute)
+	mux.HandleFunc("/v1/certificates/validate", s.certificateValidate)
+	mux.HandleFunc("/v1/certificates/issue", s.certificateIssue)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := r.Header.Get("X-Request-ID")
 		if !boundedIdentifier(requestID) {
