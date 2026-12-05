@@ -89,18 +89,20 @@ func (s *Server) provisioningAudit(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "provisioning request id is required")
 		return
 	}
-	var exists bool
-	if err := s.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM provisioning_requests WHERE id=$1)`, requestID).Scan(&exists); err != nil || !exists {
+	var schoolID string
+	if err := s.db.QueryRow(r.Context(), `SELECT school_id::text FROM provisioning_requests WHERE id=$1`, requestID).Scan(&schoolID); err != nil {
 		fail(w, 404, "provisioning request not found")
 		return
 	}
+	// Older registration events used the school ID as their audit entity.
+	const matchingEvents = `a.entity_type='provisioning_request' AND (a.entity_id=$1 OR (a.entity_id=$2 AND a.action='provisioning.request.created'))`
 	limit, offset := pageSize(r), pageOffset(r)
 	var total int
-	if err := s.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM audit_events WHERE entity_type='provisioning_request' AND entity_id=$1`, requestID).Scan(&total); err != nil {
+	if err := s.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM audit_events a WHERE `+matchingEvents, requestID, schoolID).Scan(&total); err != nil {
 		fail(w, 500, "audit unavailable")
 		return
 	}
-	rows, err := s.db.Query(r.Context(), `SELECT a.id::text,a.action,a.entity_type,a.entity_id,a.details,a.created_at,COALESCE(o.name,''),COALESCE(o.email,'') FROM audit_events a LEFT JOIN operators o ON o.id=a.actor_id WHERE a.entity_type='provisioning_request' AND a.entity_id=$1 ORDER BY a.created_at DESC,a.id DESC LIMIT $2 OFFSET $3`, requestID, limit, offset)
+	rows, err := s.db.Query(r.Context(), `SELECT a.id::text,a.action,a.entity_type,a.entity_id,a.details,a.created_at,COALESCE(o.name,''),COALESCE(o.email,'') FROM audit_events a LEFT JOIN operators o ON o.id=a.actor_id WHERE `+matchingEvents+` ORDER BY a.created_at DESC,a.id DESC LIMIT $3 OFFSET $4`, requestID, schoolID, limit, offset)
 	if err != nil {
 		fail(w, 500, "audit unavailable")
 		return
