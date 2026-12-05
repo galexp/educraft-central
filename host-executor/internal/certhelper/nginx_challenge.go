@@ -78,7 +78,7 @@ func (a NginxChallengeAdapter) ActivateChallenge(ctx context.Context, domain, co
 		return nil, err
 	}
 	defer os.Remove(staged.Name())
-	if err := staged.Chmod(0640); err == nil {
+	if err = staged.Chmod(0640); err == nil {
 		_, err = staged.WriteString(configuration)
 	}
 	if closeErr := staged.Close(); err == nil {
@@ -87,7 +87,9 @@ func (a NginxChallengeAdapter) ActivateChallenge(ctx context.Context, domain, co
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Rename(staged.Name(), target); err != nil {
+	// Publish atomically without replacing an existing challenge, including
+	// one created after the initial existence check.
+	if err := os.Link(staged.Name(), target); err != nil {
 		return nil, err
 	}
 	restore := func(cleanCtx context.Context) error {
