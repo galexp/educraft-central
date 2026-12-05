@@ -26,7 +26,7 @@ const navigation = [
 function canSeeNavigation(role: string, href: string) {
   if (role === 'owner' || role === 'admin') return true;
   if (role === 'finance') return ['/', '/subscriptions', '/invoices'].includes(href);
-  if (role === 'support') return ['/', '/tickets'].includes(href);
+  if (role === 'support') return ['/', '/tickets', '/deployments'].includes(href);
   return href === '/';
 }
 

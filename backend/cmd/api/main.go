@@ -833,14 +833,21 @@ func (s *Server) createSchool(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(x.Code) == "" {
 		x.Code = generatedSchoolCode(x.Name, uid)
 	}
-	_, e := s.db.Exec(r.Context(), `INSERT INTO schools(id,name,code,contact_name,contact_email,contact_phone,address,website,domain,hosting,notes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, uid, x.Name, strings.ToUpper(strings.TrimSpace(x.Code)), x.ContactName, x.ContactEmail, x.ContactPhone, x.Address, x.Website, x.Domain, x.Hosting, x.Notes)
+	ctx := r.Context()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		fail(w, 500, "school registration could not be started")
+		return
+	}
+	defer tx.Rollback(ctx)
+	_, e := tx.Exec(ctx, `INSERT INTO schools(id,name,code,contact_name,contact_email,contact_phone,address,website,domain,hosting,notes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, uid, x.Name, strings.ToUpper(strings.TrimSpace(x.Code)), x.ContactName, x.ContactEmail, x.ContactPhone, x.Address, x.Website, x.Domain, x.Hosting, x.Notes)
 	if e != nil {
 		fail(w, 409, "school code already exists or invalid data")
 		return
 	}
+	provisioningID := ""
 	if x.ProvisionInfrastructure {
 		if len(s.allowedAppImages) == 0 || len(s.allowedWebImages) == 0 || !approvedImageDigest(s.allowedAppImages[0]) || !approvedImageDigest(s.allowedWebImages[0]) {
-			_, _ = s.db.Exec(r.Context(), "DELETE FROM schools WHERE id=$1", uid)
 			fail(w, 503, "provisioner image allowlist is not configured")
 			return
 		}
@@ -849,7 +856,6 @@ func (s *Server) createSchool(w http.ResponseWriter, r *http.Request) {
 			slug = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(x.Code), " ", "-"))
 		}
 		if !validDeploymentSlug(slug) || (x.DeploymentTarget != "" && x.DeploymentTarget != "vps") {
-			_, _ = s.db.Exec(r.Context(), "DELETE FROM schools WHERE id=$1", uid)
 			fail(w, 400, "invalid deployment slug or target")
 			return
 		}
@@ -864,23 +870,29 @@ func (s *Server) createSchool(w http.ResponseWriter, r *http.Request) {
 		if len(s.allowedWebImages) > 0 {
 			webImage = s.allowedWebImages[0]
 		}
-		_, e = s.db.Exec(r.Context(), `INSERT INTO provisioning_requests(id,school_id,deployment_slug,deployment_target,app_image,web_image,idempotency_key,correlation_id,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, id(), uid, slug, target, appImage, webImage, uid, "prov-"+uid, actor(r).ID)
+		provisioningID = id()
+		_, e = tx.Exec(ctx, `INSERT INTO provisioning_requests(id,school_id,deployment_slug,deployment_target,app_image,web_image,idempotency_key,correlation_id,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, provisioningID, uid, slug, target, appImage, webImage, uid, "prov-"+uid, actor(r).ID)
 		if e != nil {
-			_, _ = s.db.Exec(r.Context(), "DELETE FROM schools WHERE id=$1", uid)
 			fail(w, 409, "deployment slug already exists or provisioning request is invalid")
 			return
 		}
-		s.audit(r.Context(), actor(r), "provisioning.request.created", "provisioning_request", uid)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		fail(w, 500, "school registration could not be saved")
+		return
+	}
+	if provisioningID != "" {
+		s.audit(ctx, actor(r), "provisioning.request.created", "provisioning_request", provisioningID)
 	}
 	s.audit(r.Context(), actor(r), "school.created", "school", uid)
 	provisioningStatus := "not_provisioned"
 	if x.ProvisionInfrastructure {
 		provisioningStatus = "pending_approval"
 	}
-	reply(w, 201, map[string]string{"id": uid, "provisioning_status": provisioningStatus})
+	reply(w, 201, map[string]string{"id": uid, "provisioning_id": provisioningID, "provisioning_status": provisioningStatus})
 }
 func (s *Server) listProvisioning(w http.ResponseWriter, r *http.Request) {
-	q := `SELECT pr.id::text AS id,pr.school_id::text AS school_id,sc.name AS school_name,sc.code AS school_code,sc.domain,pr.deployment_slug,pr.deployment_target,pr.status,pr.correlation_id,pr.failure_message,pr.created_at,pr.updated_at FROM provisioning_requests pr JOIN schools sc ON sc.id=pr.school_id`
+	q := `SELECT pr.id::text AS id,pr.school_id::text AS school_id,sc.name AS school_name,sc.code AS school_code,sc.domain,pr.deployment_slug,pr.deployment_target,pr.status,pr.correlation_id,pr.failure_message,pr.attempt_count,pr.created_at,pr.updated_at FROM provisioning_requests pr JOIN schools sc ON sc.id=pr.school_id`
 	args := []any{}
 	if schoolID := strings.TrimSpace(r.URL.Query().Get("school_id")); schoolID != "" {
 		q += " WHERE pr.school_id=$1"

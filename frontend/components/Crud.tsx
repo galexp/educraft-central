@@ -6,9 +6,9 @@ import { api, post, patch, Row, str, money } from '@/lib/api';
 export type Field = { name: string; label: string; type?: 'text' | 'email' | 'date' | 'number' | 'textarea' | 'password' | 'select' | 'checkbox'; required?: boolean; multiple?: boolean; options?: { value: string; label: string }[]; defaultValue?: string };
 export type Col = { key: string; label: string; format?: 'money' | 'status' | 'date' | 'datetime' };
 
-type CrudProps = { title: string; subtitle: string; path: string; cols: Col[]; fields: Field[]; editFields?: Field[]; canCreate?: boolean; editable?: boolean; hideHeader?: boolean; afterCreate?: (row: Row, reload: () => void) => React.ReactNode };
+type CrudProps = { title: string; subtitle: string; path: string; cols: Col[]; fields: Field[]; editFields?: Field[]; canCreate?: boolean; editable?: boolean; hideHeader?: boolean; onCreated?: (result: Row) => void; afterCreate?: (row: Row, reload: () => void) => React.ReactNode };
 
-export function Crud({ title, subtitle, path, cols, fields, editFields, canCreate = true, editable = false, hideHeader = false, afterCreate }: CrudProps) {
+export function Crud({ title, subtitle, path, cols, fields, editFields, canCreate = true, editable = false, hideHeader = false, onCreated, afterCreate }: CrudProps) {
   const [rows, setRows] = useState<Row[]>([]);
   const [show, setShow] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -33,7 +33,10 @@ export function Crud({ title, subtitle, path, cols, fields, editFields, canCreat
         else if (field.type === 'checkbox') payload[field.name] = Boolean(payload[field.name]);
         else if (payload[field.name] === undefined && field.defaultValue !== undefined) payload[field.name] = field.defaultValue;
       }
-      if (editing) await patch(path, payload); else await post(path, payload);
+      if (editing) await patch(path, payload); else {
+        const result = await post(path, payload);
+        onCreated?.(result);
+      }
       setMessage(editing ? 'Updated successfully' : 'Saved successfully'); setShow(false); setValues({}); reload();
     } catch (err) { setError((err as Error).message); } finally { setSaving(false); }
   }
