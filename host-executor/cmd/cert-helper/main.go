@@ -87,13 +87,30 @@ func configuration() (certhelper.Receiver, string, error) {
 	if len(domains) == 0 {
 		return receiver, "", errors.New("explicit authorised school domains required")
 	}
+	issuer := certhelper.Issuer(certhelper.Service{Config: certhelper.Config{
+		CertbotImage: "certbot/certbot:v5.10.0", CertRoot: certRoot,
+		ChallengeRoot: challengeRoot, AllowedDomains: domains, Staging: true,
+	}})
+	// The helper refuses issuance unless the Linux challenge adapter is
+	// explicitly configured. This avoids invoking Certbot with no HTTP route.
+	nginxDir := strings.TrimSpace(os.Getenv("CERT_HELPER_NGINX_SCHOOL_DIR"))
+	if nginxDir != "" {
+		if err := requireDirectory(nginxDir, false); err != nil {
+			return receiver, "", fmt.Errorf("nginx school directory: %w", err)
+		}
+		issuer = certhelper.Lifecycle{
+			Config:    certhelper.Config{CertbotImage: "certbot/certbot:v5.10.0", CertRoot: certRoot, ChallengeRoot: challengeRoot, AllowedDomains: domains, Staging: true},
+			Challenge: certhelper.NginxChallengeAdapter{SchoolConfigDir: nginxDir, AllowedDomains: domains},
+			Issuer:    issuer,
+			Verifier:  certhelper.StagingMaterialVerifier{},
+		}
+	} else {
+		return receiver, "", errors.New("CERT_HELPER_NGINX_SCHOOL_DIR is required for safe challenge activation")
+	}
 	receiver = certhelper.Receiver{
 		SigningKey: []byte(key), AllowedDomains: domains,
 		Replay: certhelper.ReplayStore{Directory: replayDir},
-		Issuer: certhelper.Service{Config: certhelper.Config{
-			CertbotImage: "certbot/certbot:v5.10.0", CertRoot: certRoot,
-			ChallengeRoot: challengeRoot, AllowedDomains: domains, Staging: true,
-		}}, Now: time.Now,
+		Issuer: issuer, Now: time.Now,
 	}
 	return receiver, socket, receiver.VerifyReceiverConfig()
 }
