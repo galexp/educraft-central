@@ -31,6 +31,9 @@ type Config struct {
 	DBHelperSocket          string
 	DBSigningKey            string
 	DBSigningKeyID          string
+	CertificateHelperSocket string
+	CertificateSigningKey   string
+	CertificateSigningKeyID string
 	MaxRequestsPerMinute    int
 	MaxConcurrentOperations int
 }
@@ -52,6 +55,9 @@ func Load() (Config, error) {
 		MaxMemoryMB:        2048,
 		MaxCPUs:            4,
 	}
+	c.CertificateHelperSocket = strings.TrimSpace(os.Getenv("HOST_EXECUTOR_CERT_HELPER_SOCKET"))
+	c.CertificateSigningKey = os.Getenv("HOST_EXECUTOR_CERT_SIGNING_KEY")
+	c.CertificateSigningKeyID = strings.TrimSpace(os.Getenv("HOST_EXECUTOR_CERT_SIGNING_KEY_ID"))
 	c.DBHelperSocket = strings.TrimSpace(os.Getenv("HOST_EXECUTOR_DB_HELPER_SOCKET"))
 	c.DBSigningKey = os.Getenv("HOST_EXECUTOR_DB_SIGNING_KEY")
 	c.DBSigningKeyID = strings.TrimSpace(os.Getenv("HOST_EXECUTOR_DB_SIGNING_KEY_ID"))
