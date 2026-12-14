@@ -136,3 +136,31 @@ func (s *Server) provisioningConfiguration(w http.ResponseWriter, r *http.Reques
 	blockers := deploymentBlockers()
 	reply(w, 200, map[string]any{"id": requestID, "status": status, "configuration": map[string]any{"deployment_slug": slug, "deployment_target": target, "app_image": appImage, "web_image": webImage, "domain": domain, "database": "restricted school-scoped provisioning required", "redis": "restricted school-scoped connectivity required", "resources": "host capacity preflight required"}, "review": map[string]any{"eligible": len(blockers) == 0, "blockers": blockers, "immutable": true}})
 }
+
+func (s *Server) manualCompleteProvisioning(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		URLCheckPassed bool `json:"url_check_passed"`
+	}
+	if body(r, &request) != nil || !request.URLCheckPassed {
+		fail(w, http.StatusBadRequest, "successful school URL check is required")
+		return
+	}
+	requestID := strings.TrimSpace(r.PathValue("id"))
+	if requestID == "" {
+		fail(w, http.StatusBadRequest, "provisioning request id is required")
+		return
+	}
+	tag, err := s.db.Exec(r.Context(), `UPDATE provisioning_requests
+		SET status='manual_deployment',failure_message='',updated_at=NOW()
+		WHERE id=$1 AND status IN ('pending_approval','approved','failed','manual_deployment')`, requestID)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "manual deployment status could not be saved")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		fail(w, http.StatusConflict, "request cannot be marked as manually deployed in its current state")
+		return
+	}
+	s.audit(r.Context(), actor(r), "provisioning.manual.completed", "provisioning_request", requestID)
+	reply(w, http.StatusOK, map[string]any{"id": requestID, "status": "manual_deployment"})
+}

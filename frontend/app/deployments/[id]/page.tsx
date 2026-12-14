@@ -3,6 +3,7 @@
 import { use, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { InstallationInvitation } from '@/components/InstallationInvitation';
+import { ManualGuide } from './manual-guide';
 import { useOperatorRole } from '@/components/Shell';
 import { api, post, Row, str } from '@/lib/api';
 import styles from '../../dashboard.module.css';
@@ -110,6 +111,10 @@ export default function DeploymentDetail({ params }: { params: Promise<{ id: str
           {canManage && <InstallationInvitation schoolId={str(detail.school_id)} />}
         </div>}
       </section>
+      <ManualGuide detail={detail} canManage={canManage} onComplete={() => {
+        setDetail(current => current && { ...current, status: 'manual_deployment', failure_message: '' });
+        setRefresh(value => value + 1);
+      }} />
       <section className={styles.panel}>
         <h2>Configuration review</h2>
         <div className="form">{Object.entries(detail.configuration).map(([key, value]) => <div className="field" key={key}>

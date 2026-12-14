@@ -2225,6 +2225,7 @@ func main() {
 	mux.HandleFunc("POST /provisioning/{id}/approve", s.origin(s.guard(s.approveProvisioning, "owner", "admin")))
 	mux.HandleFunc("POST /provisioning/{id}/queue", s.origin(s.guard(s.queueProvisioning, "owner", "admin")))
 	mux.HandleFunc("POST /provisioning/{id}/retry", s.origin(s.guard(s.retryProvisioning, "owner", "admin")))
+	mux.HandleFunc("POST /provisioning/{id}/manual-complete", s.origin(s.guard(s.manualCompleteProvisioning, "owner", "admin")))
 	mux.HandleFunc("POST /provisioning/{id}/status", s.origin(s.provisioningStatus))
 	mux.HandleFunc("POST /provisioning/jobs/{id}/approve", s.origin(s.guard(s.approveProvisioning, "owner", "admin")))
 	mux.HandleFunc("POST /provisioning/jobs/{id}/queue", s.origin(s.guard(s.queueProvisioning, "owner", "admin")))
