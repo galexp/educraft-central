@@ -48,7 +48,7 @@ func (s *Server) provisioningDetail(w http.ResponseWriter, r *http.Request) {
 	item["domain"], item["hosting"], item["deployment_slug"], item["deployment_target"] = domain, hosting, slug, target
 	item["app_image"], item["web_image"], item["status"], item["correlation_id"] = appImage, webImage, status, correlation
 	item["failure_message"], item["attempt_count"], item["created_at"], item["updated_at"] = failure, attempts, created, updated
-	item["configuration"] = map[string]any{"deployment_slug": slug, "deployment_target": target, "app_image": appImage, "web_image": webImage, "domain": domain, "database": "restricted school-scoped provisioning required", "redis": "restricted school-scoped connectivity required", "resources": "host capacity preflight required"}
+	item["configuration"] = map[string]any{"deployment_slug": slug, "tenant_identifier": slug, "deployment_target": target, "app_image": appImage, "web_image": webImage, "domain": domain, "runtime": "Shared Laravel, web and Nginx services; verify tenant support in the deployed release", "database": "Separate database and restricted account per school; manual provisioning", "redis": "Shared Redis with school-specific ACL/key and queue isolation; verify in the app", "storage": "Shared runtime with school-specific storage scope; verify in the app"}
 	rows, err := s.db.Query(r.Context(), `SELECT step,status,message,started_at,completed_at FROM provisioning_steps WHERE provisioning_id=$1 ORDER BY started_at,step`, requestID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "provisioning steps unavailable")
@@ -134,7 +134,7 @@ func (s *Server) provisioningConfiguration(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	blockers := deploymentBlockers()
-	reply(w, 200, map[string]any{"id": requestID, "status": status, "configuration": map[string]any{"deployment_slug": slug, "deployment_target": target, "app_image": appImage, "web_image": webImage, "domain": domain, "database": "restricted school-scoped provisioning required", "redis": "restricted school-scoped connectivity required", "resources": "host capacity preflight required"}, "review": map[string]any{"eligible": len(blockers) == 0, "blockers": blockers, "immutable": true}})
+	reply(w, 200, map[string]any{"id": requestID, "status": status, "configuration": map[string]any{"deployment_slug": slug, "tenant_identifier": slug, "deployment_target": target, "app_image": appImage, "web_image": webImage, "domain": domain, "runtime": "Shared Laravel, web and Nginx services; verify tenant support in the deployed release", "database": "Separate database and restricted account per school; manual provisioning", "redis": "Shared Redis with school-specific ACL/key and queue isolation; verify in the app", "storage": "Shared runtime with school-specific storage scope; verify in the app"}, "review": map[string]any{"eligible": len(blockers) == 0, "blockers": blockers, "immutable": true}})
 }
 
 func (s *Server) manualCompleteProvisioning(w http.ResponseWriter, r *http.Request) {

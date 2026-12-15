@@ -15,17 +15,14 @@ function Code({ children }: { children: string }) {
 }
 
 export function ManualGuide({ detail, canManage, onComplete }: ManualGuideProps) {
-  const [urlVerified, setUrlVerified] = useState(false);
+  const [verified, setVerified] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const domain = str(detail.domain).replace(/^https?:\/\//, '').replace(/\/$/, '');
+  const slug = str(detail.deployment_slug);
   const appImage = str(detail.app_image);
   const webImage = str(detail.web_image);
-  const slug = str(detail.deployment_slug);
-  const project = `educraft-school-${slug}`;
   const url = `https://${domain}/`;
-  const appContainer = `${project}-app`;
-  const webContainer = `${project}-web`;
 
   async function complete() {
     setBusy(true);
@@ -42,67 +39,112 @@ export function ManualGuide({ detail, canManage, onComplete }: ManualGuideProps)
 
   if (!canManage || !['pending_approval', 'approved', 'failed', 'manual_deployment'].includes(str(detail.status))) return null;
 
-  const variables = `DOMAIN='${domain}'
-PROJECT='${project}'
+  const identity = `SCHOOL_SLUG='${slug}'
+DOMAIN='${domain}'
 APP_IMAGE='${appImage}'
-WEB_IMAGE='${webImage}'
-APP_CONTAINER="${'${PROJECT}'}-app"
-WEB_CONTAINER="${'${PROJECT}'}-web"`;
-  const dnsCommands = `# Run from your workstation; compare these addresses with the VPS public IP\ndig +short A ${domain}\ndig +short AAAA ${domain}\nset -o pipefail\ncurl -sSI --connect-timeout 5 --max-time 15 'http://${domain}/' | sed -n '1,8p'\n\n# Run on the VPS; confirm the existing gateway listens on ports 80 and 443\nss -ltn | grep -E ':(80|443)[[:space:]]'`;
-  const imageChecks = `docker pull ${appImage}\ndocker pull ${webImage}\ndocker image inspect "$APP_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}'\ndocker image inspect "$WEB_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}'\n\n# Each RepoDigest output must include the matching sha256 digest shown above`;
-  const storageChecks = `# Enter the deployment directory specified by your VPS procedure\nread -r -p 'School deployment directory: ' SCHOOL_DIR\ntest -f "$SCHOOL_DIR/compose.yml" && docker compose -p "$PROJECT" -f "$SCHOOL_DIR/compose.yml" config --quiet && echo 'Compose configuration: valid'`;
-  const networkChecks = `# Check the approved school routing network exists\ndocker network inspect educraft360-school-routing --format 'network={{.Name}} internal={{.Internal}}'\n\n# List the rendered services; confirm they match the reviewed VPS template\ndocker compose -p "$PROJECT" -f "$SCHOOL_DIR/compose.yml" config --services`;
-  const startAndHealth = `# Run only after the reviewed school Compose file passes config validation\ndocker compose -p "$PROJECT" -f "$SCHOOL_DIR/compose.yml" up -d\n\n# Verify the school services, network isolation, published ports and persistent mounts\ndocker compose -p "$PROJECT" -f "$SCHOOL_DIR/compose.yml" ps\ndocker inspect "$APP_CONTAINER" "$WEB_CONTAINER" --format '{{.Name}} state={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}not-configured{{end}}'\ndocker inspect "$APP_CONTAINER" "$WEB_CONTAINER" --format '{{.Name}} networks={{range $name, $net := .NetworkSettings.Networks}}{{$name}} {{end}} ports={{json .HostConfig.PortBindings}} mounts={{range .Mounts}}{{.Name}}:{{.Destination}} {{end}}'\n\n# Verify Laravel can connect to this school's database and Redis using its configured secrets\ndocker exec "$APP_CONTAINER" php -r '$app=require "bootstrap/app.php"; $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); Illuminate\\Support\\Facades\\DB::select("SELECT 1"); echo "database=ok\\n"; echo "redis=".Illuminate\\Support\\Facades\\Redis::connection()->ping()."\\n";'\n\n# Inspect recent application logs locally; redact secrets before sharing\ndocker logs --tail 100 "$APP_CONTAINER"\ndocker logs --tail 100 "$WEB_CONTAINER"`;
-  const nginxDiscovery = `# Check whether Nginx runs in Docker or as a host service\ndocker ps --format '{{.Names}}\\t{{.Image}}' | grep -i nginx\nsystemctl is-active nginx`;
-  const nginxDockerChecks = `# Use only if the gateway is the Docker Nginx container\nread -r -p 'Verified Nginx container name: ' NGINX_CONTAINER\ndocker exec "$NGINX_CONTAINER" nginx -t\ndocker exec "$NGINX_CONTAINER" nginx -T 2>/dev/null | grep -F -A10 -B2 'server_name ${domain}'`;
-  const nginxHostChecks = `# Use only if Nginx runs directly on the VPS host\nsudo nginx -t\nsudo nginx -T 2>/dev/null | grep -F -A10 -B2 'server_name ${domain}'`;
-  const tlsChecks = `# HTTP should redirect to the HTTPS URL\ncurl -sSI --max-time 15 "http://${'${DOMAIN}'}/" | sed -n '1,12p'\n\n# HTTPS should return the site's expected final status without disabling certificate checks\ncurl -fsSIL --max-time 20 "https://${'${DOMAIN}'}/" -o /dev/null -w 'HTTPS final status=%{http_code}\\n'\n\n# Certificate verification must report success for this hostname\nset -o pipefail\nprintf '\\n' | openssl s_client -connect "${'${DOMAIN}'}:443" -servername "${'${DOMAIN}'}" -verify_return_error 2>&1 | grep -E 'Verify return code: 0|Verification: OK'`;
-  const outsideCheck = `curl -fsSIL --max-time 20 'https://${domain}/' -o /dev/null -w 'HTTPS final status=%{http_code}\\n'`;
-  const diagnostics = `docker ps --filter name=${project}\ndocker logs --tail 100 ${appContainer}\ndocker logs --tail 100 ${webContainer}\ndocker inspect ${appContainer} --format '{{json .State.Health}}'\ndocker inspect ${webContainer} --format '{{json .State.Health}}'`;
+WEB_IMAGE='${webImage}'`;
+  const dnsChecks = `# Run from your workstation; compare the address with the VPS public IP
+dig +short A ${domain}
+dig +short AAAA ${domain}
+set -o pipefail
+curl -sSI --connect-timeout 5 --max-time 15 'http://${domain}/' | sed -n '1,8p'
+
+# Run on the VPS; verify the shared gateway listens on ports 80 and 443
+ss -ltn | grep -E ':(80|443)[[:space:]]'`;
+  const runtimeDiscovery = `# List current runtime containers. Identify the shared Laravel app and shared web service.
+docker ps --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}'
+
+# Enter the names of the existing shared services, not school-specific containers
+read -r -p 'Shared Laravel app container: ' SHARED_APP_CONTAINER
+read -r -p 'Shared web container: ' SHARED_WEB_CONTAINER
+docker inspect "$SHARED_APP_CONTAINER" "$SHARED_WEB_CONTAINER" --format '{{.Name}} image={{.Config.Image}} image_id={{.Image}} state={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}not-configured{{end}}'`;
+  const imageChecks = `# Confirm the running shared services use the reviewed release; don't pull or start new containers per school
+docker image inspect "$APP_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}'
+docker image inspect "$WEB_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}'
+docker inspect "$SHARED_APP_CONTAINER" "$SHARED_WEB_CONTAINER" --format '{{.Name}} {{.Config.Image}}'`;
+  const mysqlChecks = `# Get these values from the approved school database/secret handoff; don't guess their names
+read -r -p 'School database name: ' SCHOOL_DB
+read -r -p 'Path to protected MySQL client defaults file for this school: ' MYSQL_CNF
+
+# This must connect as the school-scoped account and return this school's database name
+mysql --defaults-extra-file="$MYSQL_CNF" "$SCHOOL_DB" -NBe 'SELECT DATABASE();'
+
+# Show file ownership and mode only; never print the file contents
+stat -c '%a %U:%G %n' "$MYSQL_CNF"`;
+  const redisChecks = `# Enter the endpoint and username provided by the approved Redis ACL handoff
+read -r -p 'Redis host: ' REDIS_HOST
+read -r -p 'Redis port: ' REDIS_PORT
+read -r -p 'School Redis ACL username: ' REDIS_USER
+redis-cli -h "$REDIS_HOST" -p "$REDIS_PORT" --user "$REDIS_USER" --askpass PING`;
+  const runtimeHealth = `# Shared app and web services should remain the same containers for every school
+docker inspect "$SHARED_APP_CONTAINER" "$SHARED_WEB_CONTAINER" --format '{{.Name}} state={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}not-configured{{end}}'
+docker logs --tail 100 "$SHARED_APP_CONTAINER"
+docker logs --tail 100 "$SHARED_WEB_CONTAINER"
+
+# Verify this school is registered in the app's tenant/domain configuration using the app's documented diagnostic.
+# Do not use a guessed artisan command or expose environment variables; record the exact diagnostic and result.`;
+  const nginxDiscovery = `# Identify the existing shared gateway implementation
+docker ps --format '{{.Names}}\\t{{.Image}}' | grep -i nginx
+systemctl is-active nginx`;
+  const nginxDockerChecks = `# Use only if the shared Nginx gateway runs in Docker
+read -r -p 'Verified shared Nginx container name: ' NGINX_CONTAINER
+docker exec "$NGINX_CONTAINER" nginx -t
+docker exec "$NGINX_CONTAINER" nginx -T 2>/dev/null | grep -F -A10 -B2 'server_name ${domain}'`;
+  const nginxHostChecks = `# Use only if Nginx runs directly on the VPS host
+sudo nginx -t
+sudo nginx -T 2>/dev/null | grep -F -A10 -B2 'server_name ${domain}'`;
+  const tlsChecks = `# HTTP should redirect to this school's HTTPS hostname
+curl -sSI --max-time 15 "http://${domain}/" | sed -n '1,12p'
+
+# HTTPS must validate normally; do not add -k or disable certificate validation
+curl -fsSIL --max-time 20 "https://${domain}/" -o /dev/null -w 'HTTPS final status=%{http_code}\\n'
+set -o pipefail
+printf '\\n' | openssl s_client -connect "${domain}:443" -servername "${domain}" -verify_return_error 2>&1 | grep -E 'Verify return code: 0|Verification: OK'`;
+  const browserCheck = `curl -fsSIL --max-time 20 'https://${domain}/' -o /dev/null -w 'HTTPS final status=%{http_code}\\n'`;
 
   return <section className={styles.panel}>
-    <h2>Manual deployment runbook</h2>
-    <p>Each stage below has a verification command and a clear success result. Use the established VPS procedure for creating secrets, databases, Redis access and Nginx configuration; those commands depend on the server's actual setup and are not guessed here. Do not paste secrets into these commands or share raw environment files.</p>
-    <p><strong>School:</strong> {str(detail.school_name)} · <strong>Domain:</strong> {domain} · <strong>Project:</strong> {project}</p>
-    <p>Start one VPS shell session and set these values for the commands below:</p>
-    <Code>{variables}</Code>
+    <h2>Manual deployment runbook · shared runtime</h2>
+    <p><strong>Target model:</strong> all schools share the Laravel app, web runtime, Nginx, MySQL server and Redis service. Each school has its own database and credentials, domain-to-school mapping, storage scope, Redis key/queue scope and AI credentials. The slug below identifies this school's tenant data; it is not a Docker Compose project or a request to create another app/web runtime.</p>
+    <p><strong>School:</strong> {str(detail.school_name)} · <strong>Tenant identifier:</strong> <code>{slug}</code> · <strong>Domain:</strong> <code>{domain}</code></p>
+    <div role="note" style={{ border: '1px solid #c28b12', background: '#fff8e6', borderRadius: 8, padding: 14, margin: '16px 0' }}>
+      <strong>Architecture verification required</strong>
+      <p style={{ marginBottom: 0 }}>This Central repository does not contain the Laravel school application. Before production data is used, confirm that the shared app release has a documented domain-to-tenant resolver and has passed cross-school isolation checks for database access, files, cache, Redis, queues and AI credentials. If those capabilities or diagnostics are unavailable, stop here. Do not create per-school app/web containers or mark the school live.</p>
+    </div>
+    <p>Set these non-secret values in your VPS shell. The shared containers must already be running; this runbook does not create another runtime.</p>
+    <Code>{identity}</Code>
     <ol style={{ display: 'grid', gap: 20, paddingLeft: 24 }}>
-      <li><strong>Confirm the request details.</strong> Check the school name, deployment slug, target, domain, app image and web image in Configuration review. If any value is wrong, stop and correct the school request before creating resources. <p><strong>Verified when:</strong> every value matches the school request and the images use the approved sha256 digests.</p></li>
-      <li><strong>Check DNS and gateway reachability before changing the route.</strong> Run the DNS and curl commands from your workstation, then run the listener check on the VPS. A 404 or default page from the existing gateway is okay at this stage; connection timeout or refusal is not. <Code>{dnsCommands}</Code><p><strong>Verified when:</strong> DNS resolves to the VPS public IP, the HTTP request reaches the gateway, and the VPS shows listeners on 80 and 443. If DNS does not match, stop and fix it before continuing.</p></li>
-      <li><strong>Pull and verify the approved immutable images.</strong> Run on the VPS as the same user who authenticated Docker to GHCR. <Code>{imageChecks}</Code><p><strong>Verified when:</strong> both pulls succeed and each image inspection shows the exact expected sha256 digest. Never substitute a mutable tag.</p></li>
+      <li><strong>Review the school and tenant record.</strong> Confirm the school name, generated identifier, domain and shared app release in Configuration review. Register this domain to this tenant through the shared application's documented tenant-management process. Do not derive a database name from the slug unless the approved database plan says to. <p><strong>Verified when:</strong> the app's documented diagnostic or operator console shows this exact domain resolves to this exact school identifier. A Central provisioning request alone does not prove the Laravel app knows this tenant.</p></li>
+      <li><strong>Verify DNS and the shared gateway.</strong> Run DNS and HTTP checks from your workstation and the listener check on the VPS. <Code>{dnsChecks}</Code><p><strong>Verified when:</strong> DNS resolves to the VPS public IP, the HTTP request reaches the gateway, and the shared gateway listens on 80 and 443. An existing default response is acceptable before the new host route is added; a timeout or refusal is not.</p></li>
+      <li><strong>Verify the shared application release.</strong> Identify the existing shared Laravel and web containers; do not create containers named from this school's slug. Then verify their image references and health. <Code>{runtimeDiscovery}</Code><Code>{imageChecks}</Code><p><strong>Verified when:</strong> the shared app and web services are running the approved release and remain the same shared services used by existing schools. Image pulls are release maintenance and are not repeated for each school.</p></li>
+      <li><strong>Create this school's database and deliver credentials.</strong> Use the VPS's approved MySQL administration process to create a separate database and least-privilege account. Deliver credentials through the protected application secret mechanism, with access restricted to the shared app service. Never pass passwords on command lines, paste them in Central, or print environment variables. <Code>{mysqlChecks}</Code><p><strong>Verified when:</strong> the probe, using this school's restricted database credentials, returns this school's database name. The application owner must also verify that requests for this domain select this database, not a default or another school's database.</p></li>
+      <li><strong>Configure school storage and shared Redis isolation.</strong> Create a dedicated storage path and backup policy through the established VPS process. Configure a school-specific Redis ACL or namespaced key and queue prefix in the application. <Code>{redisChecks}</Code><p><strong>Verified when:</strong> Redis returns <code>PONG</code> for the school ACL, and the shared app's documented diagnostics prove this tenant uses the expected key prefix, queue scope and storage path. A Redis ping alone does not prove tenant isolation.</p></li>
+      <li><strong>Verify tenant isolation before adding live traffic.</strong> Use two non-production test schools with distinct test users and data. Test that each domain resolves to its own tenant/database, and that users from one school cannot read or change the other school's records, files, cached values or queued jobs. Confirm AI credentials and permissions are selected per school. <p><strong>Verified when:</strong> the Laravel release has documented passing isolation evidence for every boundary above, including negative cross-school access tests. Do not perform destructive tests against live school data.</p></li>
+      <li><strong>Add this hostname to the shared gateway.</strong> Configure Nginx to route <code>{domain}</code> to the existing shared web/app upstream. Do not point it to a school-specific container alias. First identify the gateway, then use only the matching validation commands. <Code>{nginxDiscovery}</Code><details><summary>Docker Nginx checks</summary><Code>{nginxDockerChecks}</Code></details><details><summary>Host Nginx checks</summary><Code>{nginxHostChecks}</Code></details><p><strong>Verified when:</strong> the config test passes, the server block includes <code>{domain}</code>, and its upstream is the same shared runtime used by existing schools. After a successful test, reload that gateway only.</p></li>
+      <li><strong>Issue and verify the domain certificate.</strong> Use the VPS's established production Certbot process for <code>{domain}</code>. The certificate helper in this repository is staging-only. <Code>{tlsChecks}</Code><p><strong>Verified when:</strong> HTTP redirects to HTTPS, the normal curl check succeeds, and OpenSSL reports verification return code 0 for this exact hostname.</p></li>
+      <li><strong>Complete installation and school-specific checks.</strong> Open <a href={url} target="_blank" rel="noreferrer">{url}</a>. Confirm the installer is operating on this school's database and storage, create its administrator account, and sign in. Check the application logs and use its documented tenant diagnostic to confirm the resolved school identifier. <p><strong>Verified when:</strong> the correct school's installer and dashboard load over trusted HTTPS, sign-in works, and a final cross-school isolation check still passes.</p></li>
     </ol>
-    <ol start={4} style={{ display: 'grid', gap: 20, paddingLeft: 24 }}>
-      <li><strong>Prepare application secrets and persistent storage.</strong> Use the VPS secret-management process to create unique school credentials, a restricted database user, school-specific Redis access and backups. Store secrets in the approved service-owned file; do not put them in chat, shell history or command arguments. <p><strong>Verified when:</strong> the VPS procedure confirms the school database/user and Redis ACL or key prefix exist, and the school backup location is configured. After starting the app, use the database/Redis connection check in step 6.</p></li>
-      <li><strong>Validate the school Compose configuration and network plan.</strong> Create the Compose file using the VPS's reviewed template, then run this check. It prompts for the school directory because that path is specific to your VPS procedure. <Code>{storageChecks}</Code><Code>{networkChecks}</Code><p><strong>Verified when:</strong> Compose validation says valid, the listed services match the reviewed template, and <code>educraft360-school-routing</code> exists. If the approved routing network is missing or the output differs, stop and ask for the VPS network details before starting containers. Step 6 checks the running containers' networks, ports and mounts.</p></li>
-      <li><strong>Start the school services and verify health and data connections.</strong> Run the start command only after the reviewed school Compose file passes validation; the rest of the block checks the resulting containers. <Code>{startAndHealth}</Code><p><strong>Verified when:</strong> both containers show running; any configured health check says healthy; Laravel prints <code>database=ok</code> and Redis returns <code>PONG</code> or its successful equivalent; logs have no connection or startup errors. If the image has no health check, the database/Redis probes and outside URL checks are required.</p></li>
-      <li><strong>Configure and validate the Nginx route.</strong> Add the host through the current gateway include mechanism. First identify where Nginx runs, then use only the matching check below. <Code>{nginxDiscovery}</Code><details><summary>Docker Nginx checks</summary><Code>{nginxDockerChecks}</Code></details><details><summary>Host Nginx checks</summary><Code>{nginxHostChecks}</Code></details><p><strong>Verified when:</strong> <code>nginx -t</code> reports syntax is ok and test is successful, and the displayed server block names <code>{domain}</code> and routes to <code>{webContainer}</code>. Then reload the same verified gateway: use <code>docker exec "$NGINX_CONTAINER" nginx -s reload</code> for Docker Nginx, or <code>sudo systemctl reload nginx</code> for host Nginx. Do not reload if the config test fails.</p></li>
-      <li><strong>Issue and verify trusted HTTPS.</strong> Use the established production Certbot process for <code>{domain}</code>; this repository's certificate helper is staging-only. Then run the checks below from outside the VPS. <Code>{tlsChecks}</Code><p><strong>Verified when:</strong> HTTP redirects to HTTPS, curl succeeds without bypassing certificate validation, and OpenSSL reports verification return code 0. If Certbot or any check fails, do not mark the deployment successful.</p></li>
-      <li><strong>Finish school installation.</strong> Open <a href={url} target="_blank" rel="noreferrer">{url}</a>, complete the installer, create the administrator account with a secure one-time handoff, and sign in. <p><strong>Verified when:</strong> the school dashboard loads after sign-in and the app/web health checks still pass.</p></li>
-    </ol>
-    <details style={{ marginTop: 16 }}><summary>Container and health diagnostics</summary><Code>{diagnostics}</Code><p>Before sharing diagnostic output, remove passwords, tokens, cookies, connection strings, environment values and student data.</p></details>
-    <details style={{ marginTop: 12 }}><summary>Recovery when a check fails</summary><ul>
-      <li>DNS failure: correct the record, wait for propagation, then check from outside the VPS.</li>
-      <li>Container failure: inspect health and recent logs, correct the school-specific configuration, then restart only this school project.</li>
-      <li>Nginx validation failure: restore the last known-good school config and leave the gateway unreloaded.</li>
-      <li>Certificate failure: keep the HTTPS route unpublished until trusted certificate issuance and verification succeed.</li>
-      <li>Application or installer failure: preserve logs, back up the school's data, and repair the school-specific service without deleting persistent volumes.</li>
+    <details style={{ marginTop: 16 }}><summary>Shared runtime health and diagnostics</summary><Code>{runtimeHealth}</Code><p>Inspect logs locally and remove passwords, tokens, cookies, connection strings, environment values and student data before sharing any output.</p></details>
+    <details style={{ marginTop: 12 }}><summary>Recovery</summary><ul>
+      <li>DNS or certificate failure: leave this hostname unavailable; do not point it at another school's tenant.</li>
+      <li>Tenant mapping or isolation failure: remove or disable the new domain mapping and stop onboarding until the application owner fixes and re-tests tenant selection.</li>
+      <li>Database or Redis failure: preserve the shared runtime and existing schools; repair only this school's grants, credentials or namespace.</li>
+      <li>Gateway validation failure: restore the last known-good host configuration and do not reload.</li>
+      <li>Application failure: use the shared app's release rollback procedure. Back up and preserve every school's persistent data.</li>
     </ul></details>
     <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid #e5eaf0' }}>
-      <h3>Verify from outside the VPS</h3>
+      <h3>Final verification from outside the VPS</h3>
+      <Code>{browserCheck}</Code>
       <ol>
-        <li>Open the school URL and confirm the expected school site loads.</li>
-        <li>Confirm the address bar shows HTTPS with a valid certificate for <code>{domain}</code>.</li>
-        <li>Confirm HTTP redirects to HTTPS and the site survives a page refresh.</li>
-        <li>Sign in as the school administrator and verify the installer is complete.</li>
-        <li>Check the app and web container health again on the VPS after these browser tests.</li>
+        <li>Open the URL directly and check the expected school's name and content.</li>
+        <li>Confirm the certificate is trusted and names <code>{domain}</code>; confirm HTTP redirects to HTTPS.</li>
+        <li>Complete installation and administrator sign-in against this school's separate database.</li>
+        <li>Repeat the non-production cross-school access checks and confirm shared services remain healthy.</li>
       </ol>
-      <p>Run this URL response check from your workstation after HTTPS is configured:</p>
-      <Code>{outsideCheck}</Code>
-      <p>A “Failed to fetch” message in the dashboard can be caused by browser cross-origin restrictions, even when the site is reachable. Open the URL directly and use the checks above; the dashboard no longer treats a CORS fetch as proof that the site is down.</p>
-      <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginTop: 12 }}><input type="checkbox" checked={urlVerified} onChange={event => setUrlVerified(event.target.checked)} />I opened the school URL and verified the HTTPS certificate, redirect, installer, administrator sign-in, and container health checks above.</label>
+      <p>A dashboard “Failed to fetch” can be caused by cross-origin browser restrictions. Open the URL directly and use the command and application diagnostics above.</p>
+      <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginTop: 12 }}><input type="checkbox" checked={verified} onChange={event => setVerified(event.target.checked)} />I verified the shared-runtime tenant mapping, separate database, Redis/storage isolation, HTTPS, installer, sign-in and cross-school tests described above.</label>
       {message && <p role="status" className="error">{message}</p>}
       {str(detail.status) === 'manual_deployment' && <p className="success">Manual deployment success was recorded in Central's audit history.</p>}
-      {urlVerified && str(detail.status) !== 'manual_deployment' && <button className="btn" disabled={busy} style={{ marginTop: 12 }} onClick={() => void complete()}>{busy ? 'Recording…' : 'Record manual deployment success'}</button>}
+      {verified && str(detail.status) !== 'manual_deployment' && <button className="btn" disabled={busy} style={{ marginTop: 12 }} onClick={() => void complete()}>{busy ? 'Recording…' : 'Record manual deployment success'}</button>}
     </div>
   </section>;
 }

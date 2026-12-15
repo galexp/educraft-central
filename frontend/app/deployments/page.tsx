@@ -23,7 +23,7 @@ export default function Deployments() {
     <section className={styles.hero}>
       <div className={styles.heroCopy}>
         <h1>School deployments</h1>
-        <p>Deploy each school manually on the VPS and verify every stage before recording success.</p>
+        <p>Use one shared Laravel/web/Nginx runtime with a separate database and school-scoped storage, Redis, queues and credentials for each school. Follow each school's runbook and verify tenant isolation before recording success.</p>
         <Link href="/schools">Register or manage schools</Link>
       </div>
     </section>
