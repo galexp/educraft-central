@@ -2,11 +2,16 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var manualDeploymentCheckOrder = []string{
@@ -20,6 +25,19 @@ var manualDNSHostname = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0
 func manualCheckViewRoles() []string             { return []string{"owner", "admin", "support"} }
 func manualCheckEditRoles() []string             { return []string{"owner", "admin"} }
 func manualNotesContainSecret(notes string) bool { return manualSecretLikeNote.MatchString(notes) }
+
+func manualCheckDatabaseFailure(stage string, err error) string {
+	var postgresError *pgconn.PgError
+	if errors.As(err, &postgresError) {
+		log.Printf("manual checklist database %s failed (SQLSTATE %s)", stage, postgresError.Code)
+		if postgresError.Code == "42P01" {
+			return "manual checklist storage is not initialized; the Central database migration must be applied"
+		}
+	} else {
+		log.Printf("manual checklist database %s failed (%T)", stage, err)
+	}
+	return "manual verification could not be saved; check the Central API logs for the database error code"
+}
 
 func validManualDeploymentDomain(value string) bool {
 	value = strings.TrimSpace(value)
@@ -151,7 +169,7 @@ func (s *Server) updateManualDeploymentCheck(w http.ResponseWriter, r *http.Requ
 	}
 	tx, err := s.db.Begin(r.Context())
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "manual verification could not be saved")
+		fail(w, http.StatusInternalServerError, manualCheckDatabaseFailure("transaction start", err))
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -165,31 +183,37 @@ func (s *Server) updateManualDeploymentCheck(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	operator := actor(r)
+	var verifiedBy any
+	var verifiedAt any
+	if input.Status == "completed" {
+		verifiedBy = operator.ID
+		verifiedAt = time.Now()
+	}
 	_, err = tx.Exec(r.Context(), `INSERT INTO provisioning_manual_checks(provisioning_id,step,status,notes,verified_by,verified_at)
-		VALUES($1,$2,$3,$4,CASE WHEN $3='completed' THEN $5 ELSE NULL END,CASE WHEN $3='completed' THEN NOW() ELSE NULL END)
+		VALUES($1,$2,$3,$4,$5,$6)
 		ON CONFLICT(provisioning_id,step) DO UPDATE SET status=EXCLUDED.status,notes=EXCLUDED.notes,
-		verified_by=EXCLUDED.verified_by,verified_at=EXCLUDED.verified_at,updated_at=NOW()`, requestID, step, input.Status, input.Notes, operator.ID)
+		verified_by=EXCLUDED.verified_by,verified_at=EXCLUDED.verified_at,updated_at=NOW()`, requestID, step, input.Status, input.Notes, verifiedBy, verifiedAt)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "manual verification could not be saved")
+		fail(w, http.StatusInternalServerError, manualCheckDatabaseFailure("check upsert", err))
 		return
 	}
 	if status == "manual_deployment" && input.Status != "completed" {
 		if _, err = tx.Exec(r.Context(), `UPDATE provisioning_requests SET status='approved',updated_at=NOW() WHERE id=$1`, requestID); err != nil {
-			fail(w, http.StatusInternalServerError, "deployment status could not be reopened")
+			fail(w, http.StatusInternalServerError, manualCheckDatabaseFailure("deployment reopen", err))
 			return
 		}
 	}
-	var verifiedBy string
-	var verifiedAt any
-	if err = tx.QueryRow(r.Context(), `SELECT COALESCE(o.name,''),c.verified_at FROM provisioning_manual_checks c LEFT JOIN operators o ON o.id=c.verified_by WHERE c.provisioning_id=$1 AND c.step=$2`, requestID, step).Scan(&verifiedBy, &verifiedAt); err != nil {
-		fail(w, http.StatusInternalServerError, "manual verification could not be saved")
+	var verifiedByName string
+	var savedVerifiedAt any
+	if err = tx.QueryRow(r.Context(), `SELECT COALESCE(o.name,''),c.verified_at FROM provisioning_manual_checks c LEFT JOIN operators o ON o.id=c.verified_by WHERE c.provisioning_id=$1 AND c.step=$2`, requestID, step).Scan(&verifiedByName, &savedVerifiedAt); err != nil {
+		fail(w, http.StatusInternalServerError, manualCheckDatabaseFailure("verification readback", err))
 		return
 	}
 	if err = tx.Commit(r.Context()); err != nil {
-		fail(w, http.StatusInternalServerError, "manual verification could not be saved")
+		fail(w, http.StatusInternalServerError, manualCheckDatabaseFailure("transaction commit", err))
 		return
 	}
 	details, _ := json.Marshal(map[string]string{"step": step, "status": input.Status})
 	_, _ = s.db.Exec(r.Context(), `INSERT INTO audit_events(id,actor_id,action,entity_type,entity_id,details) VALUES($1,$2,'provisioning.manual_check.updated','provisioning_request',$3,$4::jsonb)`, id(), operator.ID, requestID, string(details))
-	reply(w, http.StatusOK, map[string]any{"step": step, "status": input.Status, "notes": input.Notes, "verified_by": verifiedBy, "verified_at": verifiedAt})
+	reply(w, http.StatusOK, map[string]any{"step": step, "status": input.Status, "notes": input.Notes, "verified_by": verifiedByName, "verified_at": savedVerifiedAt})
 }
