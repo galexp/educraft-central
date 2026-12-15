@@ -8,7 +8,7 @@ import { useOperatorRole } from '@/components/Shell';
 import { api, Row, str } from '@/lib/api';
 import styles from '../../dashboard.module.css';
 
-type Detail = Row & { steps: Row[]; progress: { completed: number; total: number; percent: number }; configuration: Row };
+type Detail = Row & { configuration: Row };
 type Audit = { items: Row[]; pagination: { total: number } };
 const pageSize = 10;
 
@@ -65,15 +65,22 @@ export default function DeploymentDetail({ params }: { params: Promise<{ id: str
         </div>
       </div>
       <section className={styles.panel}>
-        <h2>Progress</h2>
+        <h2>Deployment status</h2>
         {str(detail.failure_message) && <p className="error">{str(detail.failure_message)}</p>}
-        <p>{detail.progress.completed} of {detail.progress.total} stages completed ({detail.progress.percent}%).</p>
-        <div style={{ display: 'grid', gap: 10, marginTop: 16 }}>{detail.steps.map(step => <div key={str(step.step)} className="bar">
-          <span><strong>{str(step.step).replaceAll('_', ' ')}</strong>{str(step.message) && <small style={{ display: 'block' }}>{str(step.message)}</small>}</span>
-          <span className={`badge ${str(step.status)}`}>{str(step.status).replaceAll('_', ' ')}</span>
-        </div>)}</div>
-        {status === 'awaiting_installation' && <div className="toolbar">
+        {status === 'manual_deployment' ? <>
+          <p><span className={`badge ${status}`}>Manual deployment recorded</span></p>
+          <p>The manual VPS deployment was recorded after the school URL check passed. Review the audit activity below for the completion record.</p>
+        </> : status === 'active' ? <>
+          <p><span className={`badge ${status}`}>Active</span></p>
+          <p>The school is active.</p>
+        </> : status === 'awaiting_installation' ? <>
+          <p><span className={`badge ${status}`}>Awaiting installation</span></p>
           <p>Waiting for the school administrator to complete installation.</p>
+        </> : <>
+          <p><span className={`badge ${status}`}>{status.replaceAll('_', ' ')}</span></p>
+          <p>This deployment uses the manual VPS runbook below. The dashboard does not receive automatic provisioner stage updates; follow the checklist and record success after the site is live and verified.</p>
+        </>}
+        {status === 'awaiting_installation' && <div className="toolbar">
           {canManage && <InstallationInvitation schoolId={str(detail.school_id)} />}
         </div>}
       </section>
