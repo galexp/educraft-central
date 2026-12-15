@@ -30,22 +30,26 @@ import (
 )
 
 type Server struct {
-	db                   *pgxpool.Pool
-	secure               bool
-	allowedOrigin        string
-	invitationKey        string
-	resendAPIKey         string
-	resendFrom           string
-	provisionerSecret    string
-	provisionerSecrets   map[string]string
-	provisionerClockSkew time.Duration
-	allowedAppImages     []string
-	allowedWebImages     []string
-	sharedRuntimeID      string
-	sharedRuntimeCompose string
-	sharedAppContainer   string
-	sharedWebContainer   string
-	sharedGateway        string
+	db                    *pgxpool.Pool
+	secure                bool
+	allowedOrigin         string
+	invitationKey         string
+	resendAPIKey          string
+	resendFrom            string
+	provisionerSecret     string
+	provisionerSecrets    map[string]string
+	provisionerClockSkew  time.Duration
+	allowedAppImages      []string
+	allowedWebImages      []string
+	sharedRuntimeID       string
+	sharedRuntimeCompose  string
+	sharedAppContainer    string
+	sharedWebContainer    string
+	sharedGateway         string
+	sharedRuntimeAppImage string
+	sharedRuntimeWebImage string
+	sharedRuntimeVersion  string
+	sharedRuntimeCommit   string
 }
 
 func envOr(name, fallback string) string {
@@ -859,8 +863,8 @@ func (s *Server) createSchool(w http.ResponseWriter, r *http.Request) {
 	}
 	provisioningID := ""
 	if x.ProvisionInfrastructure {
-		if len(s.allowedAppImages) == 0 || len(s.allowedWebImages) == 0 || !approvedImageDigest(s.allowedAppImages[0]) || !approvedImageDigest(s.allowedWebImages[0]) {
-			fail(w, 503, "provisioner image allowlist is not configured")
+		if !approvedImageDigest(s.sharedRuntimeAppImage) || !approvedImageDigest(s.sharedRuntimeWebImage) {
+			fail(w, 503, "shared runtime app and web image digests are not configured")
 			return
 		}
 		slug := strings.ToLower(strings.TrimSpace(x.DeploymentSlug))
@@ -875,13 +879,7 @@ func (s *Server) createSchool(w http.ResponseWriter, r *http.Request) {
 		if target == "" {
 			target = "vps"
 		}
-		var appImage, webImage string
-		if len(s.allowedAppImages) > 0 {
-			appImage = s.allowedAppImages[0]
-		}
-		if len(s.allowedWebImages) > 0 {
-			webImage = s.allowedWebImages[0]
-		}
+		appImage, webImage := s.sharedRuntimeAppImage, s.sharedRuntimeWebImage
 		provisioningID = id()
 		_, e = tx.Exec(ctx, `INSERT INTO provisioning_requests(id,school_id,deployment_slug,deployment_target,app_image,web_image,idempotency_key,correlation_id,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, provisioningID, uid, slug, target, appImage, webImage, uid, "prov-"+uid, actor(r).ID)
 		if e != nil {
@@ -2185,7 +2183,7 @@ func main() {
 		fmt.Println("completed")
 		return
 	}
-	s := &Server{db: db, secure: os.Getenv("COOKIE_SECURE") == "true", allowedOrigin: os.Getenv("APP_ORIGIN"), invitationKey: os.Getenv("INVITATION_SIGNING_KEY"), resendAPIKey: os.Getenv("RESEND_API_KEY"), resendFrom: os.Getenv("RESEND_FROM_EMAIL"), provisionerSecret: os.Getenv("PROVISIONER_SHARED_SECRET"), provisionerSecrets: parseProvisionerSecrets(os.Getenv("PROVISIONER_SECRETS"), os.Getenv("PROVISIONER_SHARED_SECRET")), provisionerClockSkew: 5 * time.Minute, allowedAppImages: csvValues(os.Getenv("PROVISIONER_ALLOWED_APP_IMAGES")), allowedWebImages: csvValues(os.Getenv("PROVISIONER_ALLOWED_WEB_IMAGES")), sharedRuntimeID: envOr("SHARED_RUNTIME_ID", "educraft360-shared"), sharedRuntimeCompose: envOr("SHARED_RUNTIME_COMPOSE", "/home/galexp/educraft360-shared/schools/demo/compose.yml"), sharedAppContainer: envOr("SHARED_APP_CONTAINER", "educraft360-shared-app-1"), sharedWebContainer: envOr("SHARED_WEB_CONTAINER", "educraft360-shared-web-1"), sharedGateway: envOr("SHARED_GATEWAY_CONTAINER", "educraft_nginx")}
+	s := &Server{db: db, secure: os.Getenv("COOKIE_SECURE") == "true", allowedOrigin: os.Getenv("APP_ORIGIN"), invitationKey: os.Getenv("INVITATION_SIGNING_KEY"), resendAPIKey: os.Getenv("RESEND_API_KEY"), resendFrom: os.Getenv("RESEND_FROM_EMAIL"), provisionerSecret: os.Getenv("PROVISIONER_SHARED_SECRET"), provisionerSecrets: parseProvisionerSecrets(os.Getenv("PROVISIONER_SECRETS"), os.Getenv("PROVISIONER_SHARED_SECRET")), provisionerClockSkew: 5 * time.Minute, allowedAppImages: csvValues(os.Getenv("PROVISIONER_ALLOWED_APP_IMAGES")), allowedWebImages: csvValues(os.Getenv("PROVISIONER_ALLOWED_WEB_IMAGES")), sharedRuntimeID: envOr("SHARED_RUNTIME_ID", "educraft360-shared"), sharedRuntimeCompose: envOr("SHARED_RUNTIME_COMPOSE", "/home/galexp/educraft360-shared/schools/demo/compose.yml"), sharedAppContainer: envOr("SHARED_APP_CONTAINER", "educraft360-shared-app-1"), sharedWebContainer: envOr("SHARED_WEB_CONTAINER", "educraft360-shared-web-1"), sharedGateway: envOr("SHARED_GATEWAY_CONTAINER", "educraft_nginx"), sharedRuntimeAppImage: envOr("SHARED_RUNTIME_APP_IMAGE", "ghcr.io/galexp/educraft360-app@sha256:1076cde990dfee43a7480f2e6d39c783c36863231c8997d3d63c81f5863416c2"), sharedRuntimeWebImage: envOr("SHARED_RUNTIME_WEB_IMAGE", "ghcr.io/galexp/educraft360-web@sha256:b280f87e7a582b1da22e499a8d623f2f270e779da2b808895c6630545044a634"), sharedRuntimeVersion: envOr("SHARED_RUNTIME_VERSION", "v0.1.0-rc.2"), sharedRuntimeCommit: envOr("SHARED_RUNTIME_COMMIT", "aef8c80a15bdeac5ec98d7e1cfd87c3b444b1835")}
 	if s.allowedOrigin == "" {
 		s.allowedOrigin = "http://localhost:3000"
 	}
@@ -2240,6 +2238,7 @@ func main() {
 	mux.HandleFunc("POST /provisioning/{id}/queue", s.origin(s.guard(s.queueProvisioning, "owner", "admin")))
 	mux.HandleFunc("POST /provisioning/{id}/retry", s.origin(s.guard(s.retryProvisioning, "owner", "admin")))
 	mux.HandleFunc("POST /provisioning/{id}/manual-complete", s.origin(s.guard(s.manualCompleteProvisioning, "owner", "admin")))
+	mux.HandleFunc("POST /provisioning/{id}/align-shared-runtime", s.origin(s.guard(s.alignProvisioningToSharedRuntime, "owner", "admin")))
 	mux.HandleFunc("POST /provisioning/{id}/status", s.origin(s.provisioningStatus))
 	mux.HandleFunc("POST /provisioning/jobs/{id}/approve", s.origin(s.guard(s.approveProvisioning, "owner", "admin")))
 	mux.HandleFunc("POST /provisioning/jobs/{id}/queue", s.origin(s.guard(s.queueProvisioning, "owner", "admin")))

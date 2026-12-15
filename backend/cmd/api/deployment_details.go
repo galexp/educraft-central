@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,15 +15,62 @@ func (s *Server) manualDeploymentConfiguration(slug, target, appImage, webImage,
 		"deployment_slug": slug, "tenant_identifier": slug, "deployment_target": target, "domain": domain,
 		"shared_runtime_identifier": s.sharedRuntimeID, "shared_runtime_compose": s.sharedRuntimeCompose,
 		"shared_app_container": s.sharedAppContainer, "shared_web_container": s.sharedWebContainer,
-		"gateway_container": s.sharedGateway,
-		"release_version":   "Not recorded in this deployment request; check the approved release manifest",
-		"release_commit":    "Not recorded in this deployment request; check the approved release manifest",
-		"app_image":         appImage, "web_image": webImage,
+		"gateway_container":        s.sharedGateway,
+		"release_version":          s.sharedRuntimeVersion,
+		"release_commit":           s.sharedRuntimeCommit,
+		"shared_runtime_app_image": s.sharedRuntimeAppImage, "shared_runtime_web_image": s.sharedRuntimeWebImage,
+		"app_image": appImage, "web_image": webImage,
 		"runtime":  "Shared Laravel, web and Nginx services; verify tenant support in the deployed release",
 		"database": "Separate database and restricted account per school; manual provisioning",
 		"redis":    "Shared Redis with school-specific ACL/key and queue isolation; verify in the app",
 		"storage":  "Shared runtime with school-specific storage scope; verify in the app",
 	}
+}
+
+func (s *Server) alignProvisioningToSharedRuntime(w http.ResponseWriter, r *http.Request) {
+	requestID := strings.TrimSpace(r.PathValue("id"))
+	if requestID == "" {
+		fail(w, http.StatusBadRequest, "provisioning request id is required")
+		return
+	}
+	if !approvedImageDigest(s.sharedRuntimeAppImage) || !approvedImageDigest(s.sharedRuntimeWebImage) {
+		fail(w, http.StatusServiceUnavailable, "configured shared runtime image references are not valid immutable digests")
+		return
+	}
+	tx, err := s.db.Begin(r.Context())
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "deployment release could not be updated")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	var status, oldAppImage, oldWebImage string
+	if err = tx.QueryRow(r.Context(), `SELECT status,app_image,web_image FROM provisioning_requests WHERE id=$1 FOR UPDATE`, requestID).Scan(&status, &oldAppImage, &oldWebImage); err != nil {
+		fail(w, http.StatusNotFound, "provisioning request not found")
+		return
+	}
+	if !manualRuntimeAlignmentAllowed(status) {
+		fail(w, http.StatusConflict, "shared runtime images can only be aligned before installation starts")
+		return
+	}
+	if oldAppImage == s.sharedRuntimeAppImage && oldWebImage == s.sharedRuntimeWebImage {
+		reply(w, http.StatusOK, map[string]any{"id": requestID, "status": status, "app_image": oldAppImage, "web_image": oldWebImage, "already_aligned": true})
+		return
+	}
+	if _, err = tx.Exec(r.Context(), `UPDATE provisioning_manual_checks SET status='pending',notes='',verified_by=NULL,verified_at=NULL,updated_at=NOW() WHERE provisioning_id=$1`, requestID); err != nil {
+		fail(w, http.StatusInternalServerError, manualCheckDatabaseFailure("release checklist reset", err))
+		return
+	}
+	if _, err = tx.Exec(r.Context(), `UPDATE provisioning_requests SET app_image=$1,web_image=$2,status='pending_approval',approved_by=NULL,failure_message='',updated_at=NOW() WHERE id=$3`, s.sharedRuntimeAppImage, s.sharedRuntimeWebImage, requestID); err != nil {
+		fail(w, http.StatusInternalServerError, "deployment release could not be updated")
+		return
+	}
+	if err = tx.Commit(r.Context()); err != nil {
+		fail(w, http.StatusInternalServerError, "deployment release could not be updated")
+		return
+	}
+	details, _ := json.Marshal(map[string]string{"previous_app_image": oldAppImage, "previous_web_image": oldWebImage, "shared_runtime_app_image": s.sharedRuntimeAppImage, "shared_runtime_web_image": s.sharedRuntimeWebImage})
+	_, _ = s.db.Exec(r.Context(), `INSERT INTO audit_events(id,actor_id,action,entity_type,entity_id,details) VALUES($1,$2,'provisioning.shared_runtime_aligned','provisioning_request',$3,$4::jsonb)`, id(), actor(r).ID, requestID, string(details))
+	reply(w, http.StatusOK, map[string]any{"id": requestID, "status": "pending_approval", "app_image": s.sharedRuntimeAppImage, "web_image": s.sharedRuntimeWebImage, "approval_cleared": true})
 }
 
 func pageSize(r *http.Request) int {

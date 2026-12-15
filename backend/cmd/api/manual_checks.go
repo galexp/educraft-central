@@ -81,6 +81,10 @@ func manualChecklistEditable(status string, hasApproval bool) bool {
 	return hasApproval && (status == "approved" || status == "failed" || status == "awaiting_installation" || status == "active" || status == "manual_deployment")
 }
 
+func manualRuntimeAlignmentAllowed(status string) bool {
+	return status == "pending_approval" || status == "approved" || status == "failed"
+}
+
 func manualCompletionAllowed(status string, hasApproval bool, completed, total int) bool {
 	return manualChecklistEditable(status, hasApproval) && total == len(manualDeploymentCheckOrder) && completed == total
 }

@@ -23,6 +23,9 @@ export default function DeploymentDetail({ params }: { params: Promise<{ id: str
   const [loadError, setLoadError] = useState('');
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [approvalError, setApprovalError] = useState('');
+  const [alignBusy, setAlignBusy] = useState(false);
+  const [alignError, setAlignError] = useState('');
+  const [alignMessage, setAlignMessage] = useState('');
   const status = str(detail?.status);
 
   useEffect(() => {
@@ -56,6 +59,10 @@ export default function DeploymentDetail({ params }: { params: Promise<{ id: str
 
   const auditTotal = audit?.pagination.total ?? 0;
   const configuration = (detail?.configuration || {}) as Row;
+  const imageRefsNeedAlignment = Boolean(
+    str(detail?.app_image) !== str(configuration.shared_runtime_app_image) ||
+    str(detail?.web_image) !== str(configuration.shared_runtime_web_image),
+  );
   async function approve() {
     setApprovalBusy(true);
     setApprovalError('');
@@ -66,6 +73,21 @@ export default function DeploymentDetail({ params }: { params: Promise<{ id: str
       setApprovalError((error as Error).message);
     } finally {
       setApprovalBusy(false);
+    }
+  }
+
+  async function alignToSharedRuntime() {
+    setAlignBusy(true);
+    setAlignError('');
+    setAlignMessage('');
+    try {
+      const result = await post(`/provisioning/${encodeURIComponent(id)}/align-shared-runtime`, {});
+      setAlignMessage(result.already_aligned ? 'This request already uses the configured shared runtime image references.' : 'Image references now match the configured shared runtime. Previous verification was reset; approve the request again to continue.');
+      setRefresh(value => value + 1);
+    } catch (error) {
+      setAlignError((error as Error).message);
+    } finally {
+      setAlignBusy(false);
     }
   }
 
@@ -93,6 +115,8 @@ export default function DeploymentDetail({ params }: { params: Promise<{ id: str
           ['Runtime Compose file', str(configuration.shared_runtime_compose)],
           ['Approved release version', str(configuration.release_version)],
           ['Release Git commit', str(configuration.release_commit)],
+          ['Configured shared runtime app image', str(configuration.shared_runtime_app_image)],
+          ['Configured shared runtime web image', str(configuration.shared_runtime_web_image)],
           ['App image digest', str(configuration.app_image || detail.app_image)],
           ['Web image digest', str(configuration.web_image || detail.web_image)],
           ['Created', str(detail.created_at) ? new Date(str(detail.created_at)).toLocaleString() : '—'],
@@ -104,13 +128,16 @@ export default function DeploymentDetail({ params }: { params: Promise<{ id: str
       <section className={styles.panel}>
         <h2>Shared runtime warning</h2>
         <p>All schools share this Laravel, web and Nginx runtime. A release upgrade can affect every school using it. Onboarding this school should only add tenant, domain, database and isolation configuration; it must not redeploy the shared runtime.</p>
-        <p>The version and commit are not stored in the current deployment record. Compare the displayed immutable image digests with the approved release manifest and inspect the running OCI version/revision labels before continuing.</p>
+        <p>New manual school requests inherit the shared runtime image references configured in Central. Compare these with the running containers before continuing. A shared runtime upgrade affects every school using it.</p>
       </section>
       <section className={styles.panel}>
         <h2>Deployment status</h2>
         {str(detail.failure_message) && <p className="error">{str(detail.failure_message)}</p>}
         {approvalError && <p className="error" role="alert">{approvalError}</p>}
+        {alignError && <p className="error" role="alert">{alignError}</p>}
+        {alignMessage && <p className="success" role="status">{alignMessage}</p>}
         {status === 'pending_approval' && <div className="toolbar"><p>This manual deployment request needs administrator approval before checklist steps can be verified.</p>{canManage && <button type="button" className="btn" disabled={approvalBusy} onClick={() => void approve()}>{approvalBusy ? 'Approving…' : 'Approve manual deployment'}</button>}</div>}
+        {canManage && imageRefsNeedAlignment && ['pending_approval', 'approved', 'failed'].includes(status) && <div style={{ marginTop: 12 }}><p>This request’s image references may come from an older provisioner allowlist. Aligning them clears approval, resets checklist verification and requires fresh approval.</p><button type="button" className="btn secondary" disabled={alignBusy} onClick={() => void alignToSharedRuntime()}>{alignBusy ? 'Updating release…' : 'Align images to shared runtime'}</button></div>}
         {str(detail.approved_by_name) && <p>Approved by {str(detail.approved_by_name)}.</p>}
         {status === 'manual_deployment' ? <>
           <p><span className={`badge ${status}`}>Manual deployment recorded</span></p>
@@ -129,7 +156,7 @@ export default function DeploymentDetail({ params }: { params: Promise<{ id: str
           {canManage && <InstallationInvitation schoolId={str(detail.school_id)} />}
         </div>}
       </section>
-      <ManualGuide detail={detail} canManage={canManage} onChecksChanged={() => setRefresh(value => value + 1)} onComplete={() => {
+      <ManualGuide detail={detail} canManage={canManage} checksRevision={refresh} onChecksChanged={() => setRefresh(value => value + 1)} onComplete={() => {
         setDetail(current => current && { ...current, status: 'manual_deployment', failure_message: '' });
         setRefresh(value => value + 1);
       }} />

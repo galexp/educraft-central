@@ -9,6 +9,7 @@ import styles from '../../dashboard.module.css';
 type ManualGuideProps = {
   detail: Row;
   canManage: boolean;
+  checksRevision: number;
   onComplete: () => void;
   onChecksChanged: () => void;
 };
@@ -37,7 +38,7 @@ function command(label: string, text: string) {
   return { label, text };
 }
 
-export function ManualGuide({ detail, canManage, onComplete, onChecksChanged }: ManualGuideProps) {
+export function ManualGuide({ detail, canManage, checksRevision, onComplete, onChecksChanged }: ManualGuideProps) {
   const [records, setRecords] = useState<Record<string, ManualCheckRecord>>({});
   const [loadError, setLoadError] = useState('');
   const [message, setMessage] = useState('');
@@ -192,7 +193,7 @@ export function ManualGuide({ detail, canManage, onComplete, onChecksChanged }: 
       })
       .catch(error => { if (!controller.signal.aborted) setLoadError((error as Error).message); });
     return () => controller.abort();
-  }, [requestId]);
+  }, [requestId, checksRevision]);
 
   const completeCount = steps.filter(step => records[step.key]?.status === 'completed').length;
   const blockedCount = steps.filter(step => records[step.key]?.status === 'blocked').length;

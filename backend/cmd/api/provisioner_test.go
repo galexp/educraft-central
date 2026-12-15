@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestProvisionerSignatureDeterministic(t *testing.T) {
@@ -64,6 +66,9 @@ func TestManualDeploymentCheckPolicy(t *testing.T) {
 	if !manualChecklistEditable("approved", true) || !manualChecklistEditable("failed", true) || !manualChecklistEditable("awaiting_installation", true) || !manualChecklistEditable("active", true) {
 		t.Fatal("approved manual deployment should allow checklist updates")
 	}
+	if !manualRuntimeAlignmentAllowed("approved") || manualRuntimeAlignmentAllowed("awaiting_installation") || manualRuntimeAlignmentAllowed("manual_deployment") {
+		t.Fatal("runtime image alignment must require a pre-installation deployment state")
+	}
 	for _, state := range []struct {
 		status       string
 		hasApproval  bool
@@ -98,6 +103,9 @@ func TestManualDeploymentCheckPolicy(t *testing.T) {
 	if manualNotesContainSecret("Verified via diagnostic run 2026-12-15; credentials were not displayed") {
 		t.Fatal("sanitised verification notes should be accepted")
 	}
+	if got := manualCheckDatabaseFailure("check upsert", &pgconn.PgError{Code: "42P01"}); !strings.Contains(got, "migration must be applied") {
+		t.Fatalf("missing checklist table should identify the migration issue, got %q", got)
+	}
 	for _, domain := range []string{"https://demo.educraft360.com/", "demo.educraft360.com"} {
 		if !validManualDeploymentDomain(domain) {
 			t.Errorf("valid hostname %q was rejected", domain)
@@ -107,6 +115,20 @@ func TestManualDeploymentCheckPolicy(t *testing.T) {
 		if validManualDeploymentDomain(domain) {
 			t.Errorf("unsafe hostname input %q was accepted", domain)
 		}
+	}
+}
+
+func TestManualDeploymentConfigurationShowsSharedRuntimeRelease(t *testing.T) {
+	server := &Server{
+		sharedRuntimeID:       "educraft360-shared",
+		sharedRuntimeAppImage: "ghcr.io/galexp/educraft360-app@sha256:" + strings.Repeat("a", 64),
+		sharedRuntimeWebImage: "ghcr.io/galexp/educraft360-web@sha256:" + strings.Repeat("b", 64),
+		sharedRuntimeVersion:  "v1.2.3",
+		sharedRuntimeCommit:   "0123456789012345678901234567890123456789",
+	}
+	configuration := server.manualDeploymentConfiguration("sample-school", "vps", "legacy-app", "legacy-web", "https://sample.educraft360.com")
+	if configuration["shared_runtime_app_image"] != server.sharedRuntimeAppImage || configuration["shared_runtime_web_image"] != server.sharedRuntimeWebImage || configuration["release_version"] != server.sharedRuntimeVersion || configuration["release_commit"] != server.sharedRuntimeCommit {
+		t.Fatalf("runbook configuration does not show configured shared runtime release: %#v", configuration)
 	}
 }
 
