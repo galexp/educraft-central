@@ -41,6 +41,18 @@ type Server struct {
 	provisionerClockSkew time.Duration
 	allowedAppImages     []string
 	allowedWebImages     []string
+	sharedRuntimeID      string
+	sharedRuntimeCompose string
+	sharedAppContainer   string
+	sharedWebContainer   string
+	sharedGateway        string
+}
+
+func envOr(name, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		return value
+	}
+	return fallback
 }
 
 func (s *Server) sendEmail(to, subject, html string) error {
@@ -2173,7 +2185,7 @@ func main() {
 		fmt.Println("completed")
 		return
 	}
-	s := &Server{db: db, secure: os.Getenv("COOKIE_SECURE") == "true", allowedOrigin: os.Getenv("APP_ORIGIN"), invitationKey: os.Getenv("INVITATION_SIGNING_KEY"), resendAPIKey: os.Getenv("RESEND_API_KEY"), resendFrom: os.Getenv("RESEND_FROM_EMAIL"), provisionerSecret: os.Getenv("PROVISIONER_SHARED_SECRET"), provisionerSecrets: parseProvisionerSecrets(os.Getenv("PROVISIONER_SECRETS"), os.Getenv("PROVISIONER_SHARED_SECRET")), provisionerClockSkew: 5 * time.Minute, allowedAppImages: csvValues(os.Getenv("PROVISIONER_ALLOWED_APP_IMAGES")), allowedWebImages: csvValues(os.Getenv("PROVISIONER_ALLOWED_WEB_IMAGES"))}
+	s := &Server{db: db, secure: os.Getenv("COOKIE_SECURE") == "true", allowedOrigin: os.Getenv("APP_ORIGIN"), invitationKey: os.Getenv("INVITATION_SIGNING_KEY"), resendAPIKey: os.Getenv("RESEND_API_KEY"), resendFrom: os.Getenv("RESEND_FROM_EMAIL"), provisionerSecret: os.Getenv("PROVISIONER_SHARED_SECRET"), provisionerSecrets: parseProvisionerSecrets(os.Getenv("PROVISIONER_SECRETS"), os.Getenv("PROVISIONER_SHARED_SECRET")), provisionerClockSkew: 5 * time.Minute, allowedAppImages: csvValues(os.Getenv("PROVISIONER_ALLOWED_APP_IMAGES")), allowedWebImages: csvValues(os.Getenv("PROVISIONER_ALLOWED_WEB_IMAGES")), sharedRuntimeID: envOr("SHARED_RUNTIME_ID", "educraft360-shared"), sharedRuntimeCompose: envOr("SHARED_RUNTIME_COMPOSE", "/home/galexp/educraft360-shared/schools/demo/compose.yml"), sharedAppContainer: envOr("SHARED_APP_CONTAINER", "educraft360-shared-app-1"), sharedWebContainer: envOr("SHARED_WEB_CONTAINER", "educraft360-shared-web-1"), sharedGateway: envOr("SHARED_GATEWAY_CONTAINER", "educraft_nginx")}
 	if s.allowedOrigin == "" {
 		s.allowedOrigin = "http://localhost:3000"
 	}
@@ -2222,6 +2234,8 @@ func main() {
 	mux.HandleFunc("GET /provisioning/{id}", s.guard(s.provisioningDetail, "owner", "admin", "support"))
 	mux.HandleFunc("GET /provisioning/{id}/configuration", s.guard(s.provisioningConfiguration, "owner", "admin", "support"))
 	mux.HandleFunc("GET /provisioning/{id}/audit", s.guard(s.provisioningAudit, "owner", "admin", "support"))
+	mux.HandleFunc("GET /provisioning/{id}/manual-checks", s.guard(s.manualDeploymentChecks, manualCheckViewRoles()...))
+	mux.HandleFunc("PATCH /provisioning/{id}/manual-checks/{step}", s.origin(s.guard(s.updateManualDeploymentCheck, manualCheckEditRoles()...)))
 	mux.HandleFunc("POST /provisioning/{id}/approve", s.origin(s.guard(s.approveProvisioning, "owner", "admin")))
 	mux.HandleFunc("POST /provisioning/{id}/queue", s.origin(s.guard(s.queueProvisioning, "owner", "admin")))
 	mux.HandleFunc("POST /provisioning/{id}/retry", s.origin(s.guard(s.retryProvisioning, "owner", "admin")))

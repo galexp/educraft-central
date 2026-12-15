@@ -39,6 +39,11 @@ services:
       PROVISIONER_SECRETS: ${PROVISIONER_SECRETS:-}
       PROVISIONER_ALLOWED_APP_IMAGES: ${PROVISIONER_ALLOWED_APP_IMAGES:-}
       PROVISIONER_ALLOWED_WEB_IMAGES: ${PROVISIONER_ALLOWED_WEB_IMAGES:-}
+      SHARED_RUNTIME_ID: ${SHARED_RUNTIME_ID:-educraft360-shared}
+      SHARED_RUNTIME_COMPOSE: ${SHARED_RUNTIME_COMPOSE:-/home/galexp/educraft360-shared/schools/demo/compose.yml}
+      SHARED_APP_CONTAINER: ${SHARED_APP_CONTAINER:-educraft360-shared-app-1}
+      SHARED_WEB_CONTAINER: ${SHARED_WEB_CONTAINER:-educraft360-shared-web-1}
+      SHARED_GATEWAY_CONTAINER: ${SHARED_GATEWAY_CONTAINER:-educraft_nginx}
     depends_on:
       db:
         condition: service_healthy

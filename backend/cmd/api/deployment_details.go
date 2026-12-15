@@ -9,6 +9,22 @@ import (
 
 var deploymentStepOrder = []string{"validated", "database_prepared", "configuration_generated", "containers_started", "routing_configured", "health_verified", "awaiting_installation"}
 
+func (s *Server) manualDeploymentConfiguration(slug, target, appImage, webImage, domain string) map[string]any {
+	return map[string]any{
+		"deployment_slug": slug, "tenant_identifier": slug, "deployment_target": target, "domain": domain,
+		"shared_runtime_identifier": s.sharedRuntimeID, "shared_runtime_compose": s.sharedRuntimeCompose,
+		"shared_app_container": s.sharedAppContainer, "shared_web_container": s.sharedWebContainer,
+		"gateway_container": s.sharedGateway,
+		"release_version":   "Not recorded in this deployment request; check the approved release manifest",
+		"release_commit":    "Not recorded in this deployment request; check the approved release manifest",
+		"app_image":         appImage, "web_image": webImage,
+		"runtime":  "Shared Laravel, web and Nginx services; verify tenant support in the deployed release",
+		"database": "Separate database and restricted account per school; manual provisioning",
+		"redis":    "Shared Redis with school-specific ACL/key and queue isolation; verify in the app",
+		"storage":  "Shared runtime with school-specific storage scope; verify in the app",
+	}
+}
+
 func pageSize(r *http.Request) int {
 	n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if n <= 0 {
@@ -36,9 +52,9 @@ func (s *Server) provisioningDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	var item = map[string]any{}
 	var created, updated time.Time
-	var schoolID, name, code, email, phone, address, website, domain, hosting, slug, target, appImage, webImage, status, correlation, failure string
+	var schoolID, name, code, email, phone, address, website, domain, hosting, slug, target, appImage, webImage, status, correlation, failure, requestedBy, approvedBy string
 	var attempts int
-	err := s.db.QueryRow(r.Context(), `SELECT pr.id::text,pr.school_id::text,sc.name,sc.code,sc.contact_email,sc.contact_phone,sc.address,sc.website,sc.domain,sc.hosting,pr.deployment_slug,pr.deployment_target,pr.app_image,pr.web_image,pr.status,pr.correlation_id,pr.failure_message,pr.attempt_count,pr.created_at,pr.updated_at FROM provisioning_requests pr JOIN schools sc ON sc.id=pr.school_id WHERE pr.id=$1`, requestID).Scan(&requestID, &schoolID, &name, &code, &email, &phone, &address, &website, &domain, &hosting, &slug, &target, &appImage, &webImage, &status, &correlation, &failure, &attempts, &created, &updated)
+	err := s.db.QueryRow(r.Context(), `SELECT pr.id::text,pr.school_id::text,sc.name,sc.code,sc.contact_email,sc.contact_phone,sc.address,sc.website,sc.domain,sc.hosting,pr.deployment_slug,pr.deployment_target,pr.app_image,pr.web_image,pr.status,pr.correlation_id,pr.failure_message,pr.attempt_count,pr.created_at,pr.updated_at,COALESCE(requester.name,''),COALESCE(approver.name,'') FROM provisioning_requests pr JOIN schools sc ON sc.id=pr.school_id LEFT JOIN operators requester ON requester.id=pr.requested_by LEFT JOIN operators approver ON approver.id=pr.approved_by WHERE pr.id=$1`, requestID).Scan(&requestID, &schoolID, &name, &code, &email, &phone, &address, &website, &domain, &hosting, &slug, &target, &appImage, &webImage, &status, &correlation, &failure, &attempts, &created, &updated, &requestedBy, &approvedBy)
 	if err != nil {
 		fail(w, http.StatusNotFound, "provisioning request not found")
 		return
@@ -48,7 +64,8 @@ func (s *Server) provisioningDetail(w http.ResponseWriter, r *http.Request) {
 	item["domain"], item["hosting"], item["deployment_slug"], item["deployment_target"] = domain, hosting, slug, target
 	item["app_image"], item["web_image"], item["status"], item["correlation_id"] = appImage, webImage, status, correlation
 	item["failure_message"], item["attempt_count"], item["created_at"], item["updated_at"] = failure, attempts, created, updated
-	item["configuration"] = map[string]any{"deployment_slug": slug, "tenant_identifier": slug, "deployment_target": target, "app_image": appImage, "web_image": webImage, "domain": domain, "runtime": "Shared Laravel, web and Nginx services; verify tenant support in the deployed release", "database": "Separate database and restricted account per school; manual provisioning", "redis": "Shared Redis with school-specific ACL/key and queue isolation; verify in the app", "storage": "Shared runtime with school-specific storage scope; verify in the app"}
+	item["requested_by_name"], item["approved_by_name"] = requestedBy, approvedBy
+	item["configuration"] = s.manualDeploymentConfiguration(slug, target, appImage, webImage, domain)
 	rows, err := s.db.Query(r.Context(), `SELECT step,status,message,started_at,completed_at FROM provisioning_steps WHERE provisioning_id=$1 ORDER BY started_at,step`, requestID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "provisioning steps unavailable")
@@ -134,7 +151,7 @@ func (s *Server) provisioningConfiguration(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	blockers := deploymentBlockers()
-	reply(w, 200, map[string]any{"id": requestID, "status": status, "configuration": map[string]any{"deployment_slug": slug, "tenant_identifier": slug, "deployment_target": target, "app_image": appImage, "web_image": webImage, "domain": domain, "runtime": "Shared Laravel, web and Nginx services; verify tenant support in the deployed release", "database": "Separate database and restricted account per school; manual provisioning", "redis": "Shared Redis with school-specific ACL/key and queue isolation; verify in the app", "storage": "Shared runtime with school-specific storage scope; verify in the app"}, "review": map[string]any{"eligible": len(blockers) == 0, "blockers": blockers, "immutable": true}})
+	reply(w, 200, map[string]any{"id": requestID, "status": status, "configuration": s.manualDeploymentConfiguration(slug, target, appImage, webImage, domain), "review": map[string]any{"eligible": len(blockers) == 0, "blockers": blockers, "immutable": true}})
 }
 
 func (s *Server) manualCompleteProvisioning(w http.ResponseWriter, r *http.Request) {
@@ -150,15 +167,40 @@ func (s *Server) manualCompleteProvisioning(w http.ResponseWriter, r *http.Reque
 		fail(w, http.StatusBadRequest, "provisioning request id is required")
 		return
 	}
-	tag, err := s.db.Exec(r.Context(), `UPDATE provisioning_requests
-		SET status='manual_deployment',failure_message='',updated_at=NOW()
-		WHERE id=$1 AND status IN ('pending_approval','approved','failed','manual_deployment')`, requestID)
+	tx, err := s.db.Begin(r.Context())
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "manual deployment status could not be saved")
 		return
 	}
-	if tag.RowsAffected() == 0 {
-		fail(w, http.StatusConflict, "request cannot be marked as manually deployed in its current state")
+	defer tx.Rollback(r.Context())
+	var status, approvedBy, domain string
+	if err = tx.QueryRow(r.Context(), `SELECT pr.status,COALESCE(pr.approved_by::text,''),sc.domain FROM provisioning_requests pr JOIN schools sc ON sc.id=pr.school_id WHERE pr.id=$1 FOR UPDATE OF pr`, requestID).Scan(&status, &approvedBy, &domain); err != nil {
+		fail(w, http.StatusNotFound, "provisioning request not found")
+		return
+	}
+	if !validManualDeploymentDomain(domain) {
+		fail(w, http.StatusConflict, "deployment domain must be a hostname without credentials, paths, query strings, fragments or ports")
+		return
+	}
+	if !manualChecklistEditable(status, approvedBy != "") {
+		fail(w, http.StatusConflict, "deployment approval is required before completion")
+		return
+	}
+	var completed int
+	if err = tx.QueryRow(r.Context(), `SELECT COUNT(*) FROM provisioning_manual_checks WHERE provisioning_id=$1 AND status='completed'`, requestID).Scan(&completed); err != nil {
+		fail(w, http.StatusInternalServerError, "manual verification status is unavailable")
+		return
+	}
+	if !manualCompletionAllowed(status, approvedBy != "", completed, len(manualDeploymentCheckOrder)) {
+		fail(w, http.StatusConflict, "complete every mandatory manual verification step before marking the deployment successful")
+		return
+	}
+	if _, err = tx.Exec(r.Context(), `UPDATE provisioning_requests SET status='manual_deployment',failure_message='',updated_at=NOW() WHERE id=$1`, requestID); err != nil {
+		fail(w, http.StatusInternalServerError, "manual deployment status could not be saved")
+		return
+	}
+	if err = tx.Commit(r.Context()); err != nil {
+		fail(w, http.StatusInternalServerError, "manual deployment status could not be saved")
 		return
 	}
 	s.audit(r.Context(), actor(r), "provisioning.manual.completed", "provisioning_request", requestID)

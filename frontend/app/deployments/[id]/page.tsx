@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { InstallationInvitation } from '@/components/InstallationInvitation';
 import { ManualGuide } from './manual-guide';
 import { useOperatorRole } from '@/components/Shell';
-import { api, Row, str } from '@/lib/api';
+import { api, post, Row, str } from '@/lib/api';
 import styles from '../../dashboard.module.css';
 
 type Detail = Row & { configuration: Row };
@@ -21,6 +21,8 @@ export default function DeploymentDetail({ params }: { params: Promise<{ id: str
   const [auditOffset, setAuditOffset] = useState(0);
   const [refresh, setRefresh] = useState(0);
   const [loadError, setLoadError] = useState('');
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [approvalError, setApprovalError] = useState('');
   const status = str(detail?.status);
 
   useEffect(() => {
@@ -53,6 +55,20 @@ export default function DeploymentDetail({ params }: { params: Promise<{ id: str
   }, [path, auditOffset, refresh]);
 
   const auditTotal = audit?.pagination.total ?? 0;
+  const configuration = (detail?.configuration || {}) as Row;
+  async function approve() {
+    setApprovalBusy(true);
+    setApprovalError('');
+    try {
+      await post(`/provisioning/${encodeURIComponent(id)}/approve`, {});
+      setRefresh(value => value + 1);
+    } catch (error) {
+      setApprovalError((error as Error).message);
+    } finally {
+      setApprovalBusy(false);
+    }
+  }
+
   return <div className={styles.dashboard}>
     <Link href="/deployments">← Deployments</Link>
     {loadError && <p className="error" role="alert">{loadError}</p>}
@@ -65,8 +81,37 @@ export default function DeploymentDetail({ params }: { params: Promise<{ id: str
         </div>
       </div>
       <section className={styles.panel}>
+        <h2>Deployment summary</h2>
+        <p>School onboarding uses the existing shared runtime; this record does not request a new app or web container.</p>
+        <div className="form">{[
+          ['School', str(detail.school_name)],
+          ['School identifier', str(configuration.tenant_identifier || detail.deployment_slug)],
+          ['Domain', str(detail.domain)],
+          ['Deployment status', status.replaceAll('_', ' ')],
+          ['Target environment', str(detail.deployment_target)],
+          ['Shared runtime', str(configuration.shared_runtime_identifier)],
+          ['Runtime Compose file', str(configuration.shared_runtime_compose)],
+          ['Approved release version', str(configuration.release_version)],
+          ['Release Git commit', str(configuration.release_commit)],
+          ['App image digest', str(configuration.app_image || detail.app_image)],
+          ['Web image digest', str(configuration.web_image || detail.web_image)],
+          ['Created', str(detail.created_at) ? new Date(str(detail.created_at)).toLocaleString() : '—'],
+          ['Last updated', str(detail.updated_at) ? new Date(str(detail.updated_at)).toLocaleString() : '—'],
+          ['Administrator responsible', str(detail.requested_by_name) || 'Not recorded'],
+          ['Approved by', str(detail.approved_by_name) || 'Not approved'],
+        ].map(([label, value]) => <div className="field" key={label}><span>{label}</span><strong style={{ overflowWrap: 'anywhere' }}>{value || 'Not configured'}</strong></div>)}</div>
+      </section>
+      <section className={styles.panel}>
+        <h2>Shared runtime warning</h2>
+        <p>All schools share this Laravel, web and Nginx runtime. A release upgrade can affect every school using it. Onboarding this school should only add tenant, domain, database and isolation configuration; it must not redeploy the shared runtime.</p>
+        <p>The version and commit are not stored in the current deployment record. Compare the displayed immutable image digests with the approved release manifest and inspect the running OCI version/revision labels before continuing.</p>
+      </section>
+      <section className={styles.panel}>
         <h2>Deployment status</h2>
         {str(detail.failure_message) && <p className="error">{str(detail.failure_message)}</p>}
+        {approvalError && <p className="error" role="alert">{approvalError}</p>}
+        {status === 'pending_approval' && <div className="toolbar"><p>This manual deployment request needs administrator approval before checklist steps can be verified.</p>{canManage && <button type="button" className="btn" disabled={approvalBusy} onClick={() => void approve()}>{approvalBusy ? 'Approving…' : 'Approve manual deployment'}</button>}</div>}
+        {str(detail.approved_by_name) && <p>Approved by {str(detail.approved_by_name)}.</p>}
         {status === 'manual_deployment' ? <>
           <p><span className={`badge ${status}`}>Manual deployment recorded</span></p>
           <p>The manual VPS deployment was recorded after the school URL check passed. Review the audit activity below for the completion record.</p>
@@ -84,7 +129,7 @@ export default function DeploymentDetail({ params }: { params: Promise<{ id: str
           {canManage && <InstallationInvitation schoolId={str(detail.school_id)} />}
         </div>}
       </section>
-      <ManualGuide detail={detail} canManage={canManage} onComplete={() => {
+      <ManualGuide detail={detail} canManage={canManage} onChecksChanged={() => setRefresh(value => value + 1)} onComplete={() => {
         setDetail(current => current && { ...current, status: 'manual_deployment', failure_message: '' });
         setRefresh(value => value + 1);
       }} />
