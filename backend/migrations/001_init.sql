@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS provisioning_requests (
  id UUID PRIMARY KEY, school_id UUID NOT NULL UNIQUE REFERENCES schools(id) ON DELETE CASCADE,
  deployment_slug TEXT NOT NULL, deployment_target TEXT NOT NULL DEFAULT 'vps',
  app_image TEXT NOT NULL DEFAULT '', web_image TEXT NOT NULL DEFAULT '',
- status TEXT NOT NULL DEFAULT 'pending_approval' CHECK(status IN ('not_provisioned','pending_approval','approved','queued','provisioning','awaiting_installation','active','failed','suspended')),
+ status TEXT NOT NULL DEFAULT 'pending_approval' CHECK(status IN ('not_provisioned','pending_approval','approved','queued','provisioning','awaiting_installation','active','failed','suspended','manual_deployment')),
  idempotency_key TEXT NOT NULL UNIQUE, correlation_id TEXT NOT NULL UNIQUE,
  requested_by UUID REFERENCES operators(id), approved_by UUID REFERENCES operators(id),
  failure_message TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

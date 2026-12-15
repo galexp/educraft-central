@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,20 +163,25 @@ func (o *Orchestrator) Execute(ctx context.Context, job *central.Job, plan provi
 	if !ok {
 		return fmt.Errorf("certificate adapter must provide host-side certificate verification before HTTPS activation")
 	}
-	if err = certs.Ensure(workCtx, plan.Domain); err != nil {
+	schoolURL, parseErr := url.Parse(plan.Domain)
+	if parseErr != nil || schoolURL.Scheme != "https" || schoolURL.Hostname() == "" || schoolURL.Port() != "" {
+		return fmt.Errorf("invalid school HTTPS URL for certificate issuance")
+	}
+	schoolHost := schoolURL.Hostname()
+	if err = certs.Ensure(workCtx, schoolHost); err != nil {
 		return err
 	}
-	certFile, keyFile, err := certs.Paths(plan.Domain)
+	certFile, keyFile, err := certs.Paths(schoolHost)
 	if err != nil {
 		return err
 	}
 	// Never accept arbitrary filesystem paths from a remote certificate adapter.
 	// The Nginx container sees the fixed LetsEncrypt mount at this location.
-	base := filepath.Join("/etc/letsencrypt/live", plan.Domain)
+	base := filepath.Join("/etc/letsencrypt/live", schoolHost)
 	if certFile != filepath.Join(base, "fullchain.pem") || keyFile != filepath.Join(base, "privkey.pem") {
 		return fmt.Errorf("certificate adapter returned unexpected nginx certificate paths")
 	}
-	if err = certs.Verify(workCtx, plan.Domain, certFile, keyFile); err != nil {
+	if err = certs.Verify(workCtx, schoolHost, certFile, keyFile); err != nil {
 		return fmt.Errorf("host-side certificate verification failed: %w", err)
 	}
 	proxyConfig, err := infra.BuildSchoolNginxConfig(plan.Domain, certFile, keyFile, plan.WebAlias)
@@ -188,16 +194,30 @@ func (o *Orchestrator) Execute(ctx context.Context, job *central.Job, plan provi
 	if err = o.Adapters.Proxy.Activate(workCtx, plan.DeploymentSlug, proxyConfig); err != nil {
 		return err
 	}
+	// Once a route is activated, every subsequent failure must attempt to
+	// restore the previous route. A lost Central lease is not a reason to
+	// leave an unverified HTTPS configuration published.
+	rollbackRoute := func(cause error) error {
+		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer rollbackCancel()
+		if rollbackErr := o.Adapters.Proxy.Rollback(rollbackCtx, plan.DeploymentSlug); rollbackErr != nil {
+			return fmt.Errorf("HTTPS activation failed: %w; proxy rollback failed: %v", cause, rollbackErr)
+		}
+		return fmt.Errorf("HTTPS activation failed and proxy configuration rolled back: %w", cause)
+	}
 	if err = checkpoint("routing_configured", "proxy configured"); err != nil {
-		return err
+		return rollbackRoute(err)
 	}
 	if err = o.Adapters.Health.Check(workCtx, plan.Domain); err != nil {
-		return err
+		return rollbackRoute(err)
 	}
 	if err = checkpoint("health_verified", "health checks passed"); err != nil {
-		return err
+		return rollbackRoute(err)
 	}
-	return o.Central.Complete(workCtx, job)
+	if err = o.Central.Complete(workCtx, job); err != nil {
+		return rollbackRoute(err)
+	}
+	return nil
 }
 func renderCompose(plan provision.Plan) ([]byte, error) {
 	return infra.RenderCompose(plan.Spec)

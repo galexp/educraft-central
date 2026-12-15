@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Fixed-purpose wrapper: the Provisioner appends -t, never accepts arbitrary commands.
+if [[ "$#" -ne 1 || "$1" != '-t' ]]; then
+  echo 'usage: educraft-nginx-validate -t' >&2
+  exit 64
+fi
+exec /usr/bin/docker exec educraft_nginx nginx -t

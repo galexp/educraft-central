@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$#" -ne 2 || "$1" != '-s' || "$2" != 'reload' ]]; then
+  echo 'usage: educraft-nginx-reload -s reload' >&2
+  exit 64
+fi
+# nginx -t must succeed before signaling reload, even for independent invocations.
+/usr/bin/docker exec educraft_nginx nginx -t >&2
+exec /usr/bin/docker exec educraft_nginx nginx -s reload

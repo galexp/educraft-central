@@ -136,6 +136,9 @@ func (n *NginxProxy) Activate(ctx context.Context, slug string, config []byte) e
 	return nil
 }
 func (n *NginxProxy) validateAndReload(ctx context.Context) error {
+	if n.ValidateCommand == "" || n.ReloadCommand == "" {
+		return errors.New("nginx validation and reload commands are both required")
+	}
 	if n.Runner == nil {
 		return errors.New("nginx command runner is not configured")
 	}
@@ -167,11 +170,25 @@ func (n *NginxProxy) Rollback(ctx context.Context, slug string) error {
 	if err != nil {
 		return err
 	}
-	backup, err := os.ReadFile(target + ".previous")
+	lockFile, err := os.OpenFile(filepath.Join(n.SchoolConfigDir, ".provisioner.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(target, backup, 0640); err != nil {
+	defer lockFile.Close()
+	if err = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+	backup, err := os.ReadFile(target + ".previous")
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if os.IsNotExist(err) {
+		// First activation has no previous config; removing it restores the original state.
+		if err = os.Remove(target); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	} else if err = os.WriteFile(target, backup, 0640); err != nil {
 		return err
 	}
 	return n.validateAndReload(ctx)

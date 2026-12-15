@@ -16,6 +16,7 @@ import (
 	"github.com/techknights/educraft360-central/provisioner/internal/config"
 	"github.com/techknights/educraft360-central/provisioner/internal/infra"
 	"github.com/techknights/educraft360-central/provisioner/internal/inspect"
+	"github.com/techknights/educraft360-central/provisioner/internal/jobs"
 	"github.com/techknights/educraft360-central/provisioner/internal/provision"
 )
 
@@ -58,8 +59,26 @@ func main() {
 		logger.Printf("apply mode is disabled; set PROVISIONER_APPLY_ENABLED=true only after adapter review")
 		os.Exit(2)
 	}
-	logger.Printf("apply mode is unavailable until host adapters are explicitly configured (docker, mysql, filesystem, nginx and certificate adapters)")
-	os.Exit(2)
+	adapters, err := buildApplyAdapters(cfg)
+	if err != nil {
+		logger.Printf("apply mode configuration rejected: %v", err)
+		os.Exit(2)
+	}
+	client := &central.Client{BaseURL: cfg.CentralURL, Identity: cfg.ProvisionerID, Secret: cfg.ProvisionerSecret}
+	worker := jobs.Worker{Central: client, Root: cfg.DeploymentRoot, AllowedDomains: cfg.AllowedDomains,
+		AllowedAppImages: splitEnv("PROVISIONER_ALLOWED_APP_IMAGES"), AllowedWebImages: splitEnv("PROVISIONER_ALLOWED_WEB_IMAGES"),
+		ProjectPrefix: cfg.ProjectPrefix, RoutingNetwork: cfg.RoutingNetwork, PollInterval: cfg.PollInterval, Logger: logger,
+		Orchestrator: &jobs.Orchestrator{Central: client, Adapters: adapters, Locks: jobs.NewDeploymentLocks()},
+	}
+	if len(worker.AllowedAppImages) == 0 || len(worker.AllowedWebImages) == 0 {
+		logger.Print("approved immutable image allowlists required")
+		os.Exit(2)
+	}
+	logger.Print("apply worker starting with explicit host adapters")
+	if err := worker.Run(shutdownContext()); err != nil && err != context.Canceled {
+		logger.Printf("worker stopped: %v", err)
+		os.Exit(1)
+	}
 }
 
 func productionPreflightConfig() infra.ProductionPreflightConfig {

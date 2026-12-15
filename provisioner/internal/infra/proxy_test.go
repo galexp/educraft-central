@@ -96,3 +96,44 @@ func TestBuildSchoolNginxConfigRejectsInjection(t *testing.T) {
 		t.Fatal("arbitrary upstream accepted")
 	}
 }
+
+func TestNginxRollbackFirstActivation(t *testing.T) {
+	dir := t.TempDir()
+	n := proxyForTest(dir, &proxyRunner{})
+	if err := n.Activate(context.Background(), "new-school", []byte("server {}")); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Rollback(context.Background(), "new-school"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "new-school.conf")); !os.IsNotExist(err) {
+		t.Fatalf("new school config was not removed: %v", err)
+	}
+}
+func TestNginxRollbackExistingActivation(t *testing.T) {
+	dir := t.TempDir()
+	n := proxyForTest(dir, &proxyRunner{})
+	if err := n.Activate(context.Background(), "existing", []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Activate(context.Background(), "existing", []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Rollback(context.Background(), "existing"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "existing.conf"))
+	if err != nil || string(data) != "old" {
+		t.Fatalf("wrong restored config %q: %v", data, err)
+	}
+}
+
+func TestNginxRejectsMissingValidationOrReload(t *testing.T) {
+	for _, commands := range [][2]string{{"", "reload"}, {"validate", ""}, {"", ""}} {
+		n := proxyForTest(t.TempDir(), &proxyRunner{})
+		n.ValidateCommand, n.ReloadCommand = commands[0], commands[1]
+		if err := n.Activate(context.Background(), "school", []byte("server {}")); err == nil {
+			t.Fatalf("accepted incomplete nginx commands: %q %q", commands[0], commands[1])
+		}
+	}
+}
