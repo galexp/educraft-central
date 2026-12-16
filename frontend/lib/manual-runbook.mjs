@@ -35,6 +35,14 @@ export function buildRuntimeUpgradeCommand(project, compose) {
   ].join('\n');
 }
 
+export function buildHttpStatusCheck(url, label, timeoutSeconds = 15) {
+  return `curl -sS --max-time ${timeoutSeconds} -o /dev/null -w '${label} status=%{http_code}\\nRedirect to: %{redirect_url}\\n' "${url}"`;
+}
+
+export function buildFollowingGetCheck(url, label, timeoutSeconds = 20) {
+  return `curl -sSL --max-time ${timeoutSeconds} -o /dev/null -w '${label} final URL: %{url_effective}\\n${label} final status: %{http_code}\\nRedirects: %{num_redirects}\\n' "${url}"`;
+}
+
 export const recoveryGuidance = [
   { title: 'DNS failure', text: 'Rerun A and AAAA lookups from outside the VPS. Correct DNS and wait for propagation before changing the gateway.' },
   { title: 'Gateway configuration failure', text: 'Run nginx -t in the verified Docker gateway. Restore the last known-good host config and do not reload if validation fails.' },

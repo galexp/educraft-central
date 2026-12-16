@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, patch, post, Row, str } from '@/lib/api';
 import { ManualCheckRecord, ManualRunbookStep, RunbookStepContent } from '@/components/ManualRunbookStep';
-import { buildRuntimeUpgradeCommand, deploymentHostname, deploymentVariables, recoveryGuidance } from '@/lib/manual-runbook.mjs';
+import { buildFollowingGetCheck, buildHttpStatusCheck, buildRuntimeUpgradeCommand, deploymentHostname, deploymentVariables, recoveryGuidance } from '@/lib/manual-runbook.mjs';
 import styles from '../../dashboard.module.css';
 
 type ManualGuideProps = {
@@ -92,8 +92,8 @@ export function ManualGuide({ detail, canManage, checksRevision, onComplete, onC
     {
       key: 'https', title: 'Verify HTTPS and certificate coverage', location: 'Workstation',
       explanation: 'Use the existing production Certbot process for new hostnames. The Central repository certificate helper is staging-only. Do not request a new certificate until DNS and the HTTP-01 route are confirmed.',
-      commands: [command('HTTP redirect and HTTPS response', `curl -sSI --max-time 15 "http://$DOMAIN/"\ncurl -fsSIL --max-time 20 "https://$DOMAIN/" -o /dev/null -w 'HTTPS status=%{http_code}\\n'`), command('Certificate hostname and trust validation', `printf '\\n' | openssl s_client -connect "$DOMAIN:443" -servername "$DOMAIN" -verify_return_error 2>&1 | grep -E 'Verify return code: 0|Verification: OK'`)],
-      expected: 'HTTP redirects to HTTPS; HTTPS returns the expected response; OpenSSL reports verification return code 0 for the requested hostname.',
+      commands: [command('HTTP redirect and browser-style HTTPS GET', `${buildHttpStatusCheck('http://$DOMAIN/', 'HTTP redirect')}\n${buildFollowingGetCheck('https://$DOMAIN/', 'HTTPS GET')}`), command('Certificate hostname and trust validation', `printf '\\n' | openssl s_client -connect "$DOMAIN:443" -servername "$DOMAIN" -verify_return_error 2>&1 | grep -E 'Verify return code: 0|Verification: OK'`)],
+      expected: 'The HTTP GET reports a redirect to HTTPS. The HTTPS GET follows redirects and reports its final URL and status (for example, /install returns 200 while setup is pending). OpenSSL reports verification return code 0 for the requested hostname.',
       verify: 'Open the address in a browser and confirm the certificate names this domain and has no trust warning. Never use curl -k or disable certificate validation.',
       troubleshooting: 'If TLS fails, keep the school marked blocked. Verify DNS, challenge routing, certificate SAN/expiry and Nginx certificate paths using the existing production procedure.'
     },
@@ -164,8 +164,8 @@ export function ManualGuide({ detail, canManage, checksRevision, onComplete, onC
     {
       key: 'application_health', title: 'Verify shared application health', location: 'Workstation and VPS',
       explanation: 'A 200 response proves the route served HTTP; it does not by itself prove installer completion, tenant selection or school isolation.',
-      commands: [command('Public site and installer response', `curl -fsSIL --max-time 20 "https://$DOMAIN/" -o /dev/null -w 'Homepage status=%{http_code}\\n'\ncurl -fsSIL --max-time 20 "https://$DOMAIN/install" -o /dev/null -w 'Installer status=%{http_code}\\n'`), command('Shared service status', `docker compose -p "$PROJECT" -f "$COMPOSE" ps\ndocker inspect "$SHARED_APP_CONTAINER" "$SHARED_WEB_CONTAINER" --format '{{.Name}} state={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}not-configured{{end}}'`) ],
-      expected: 'Homepage and installer return expected HTTP responses; both shared services remain running and any configured health checks report healthy.',
+      commands: [command('Public site and installer GET responses', `${buildFollowingGetCheck('https://$DOMAIN/', 'Homepage GET')}\n${buildFollowingGetCheck('https://$DOMAIN/install', 'Installer GET')}`), command('Shared service status', `docker compose -p "$PROJECT" -f "$COMPOSE" ps\ndocker inspect "$SHARED_APP_CONTAINER" "$SHARED_WEB_CONTAINER" --format '{{.Name}} state={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}not-configured{{end}}'`) ],
+      expected: 'Before setup, the homepage GET may redirect to /install and finish with status 200. After setup, verify the expected school homepage. The installer GET reports its final status. Both shared services remain running and any configured health checks report healthy.',
       verify: 'Repeat browser tests after installation and administrator login. Confirm the expected school identity and that existing schools still work.',
       troubleshooting: '403: inspect hostname allowlists and auth policy. 500: inspect sanitised Laravel error logs and tenant/database selection. 502: inspect web-to-app upstream connectivity. Do not restart or recreate all school services for a single tenant issue.'
     },

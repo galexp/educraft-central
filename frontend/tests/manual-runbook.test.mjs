@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildRuntimeUpgradeCommand, deploymentHostname, deploymentVariables, recoveryGuidance, shellQuote } from '../lib/manual-runbook.mjs';
+import { buildFollowingGetCheck, buildHttpStatusCheck, buildRuntimeUpgradeCommand, deploymentHostname, deploymentVariables, recoveryGuidance, shellQuote } from '../lib/manual-runbook.mjs';
 
 test('shell quoting safely escapes a single quote', () => {
   assert.equal(shellQuote("academy's-domain"), "'academy'\\''s-domain'");
@@ -41,6 +41,20 @@ test('runtime upgrade command quotes the configured shared runtime values', () =
   assert.ok(command.includes('-p "$PROJECT" -f "$COMPOSE"'));
   assert.ok(command.includes('--no-deps --no-build --pull never --force-recreate app web'));
   assert.ok(!command.includes('educraft-school-'));
+});
+
+test('public runbook checks use GET and report the final URL and status', () => {
+  const redirect = buildHttpStatusCheck('http://$DOMAIN/', 'HTTP redirect');
+  const homepage = buildFollowingGetCheck('https://$DOMAIN/', 'Homepage GET');
+  const installer = buildFollowingGetCheck('https://$DOMAIN/install', 'Installer GET');
+  assert.ok(redirect.startsWith('curl -sS '));
+  for (const command of [homepage, installer]) {
+    assert.ok(command.startsWith('curl -sSL '));
+    assert.ok(command.includes('%{url_effective}'));
+    assert.ok(command.includes('%{http_code}'));
+    assert.ok(!command.includes(' -I'));
+    assert.ok(!command.includes(' -f'));
+  }
 });
 
 test('recovery guidance covers common failures and prohibits destructive database actions', () => {
